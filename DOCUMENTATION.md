@@ -9,7 +9,7 @@ design specs, kept for the reasoning behind decisions - is in
 code, this file is.
 
 Size: **about 27,000 lines of Python - 45 backend modules, 34 pages plus
-the plugin page, and the root helper - and a 1,678-test pytest suite
+the plugin page, and the root helper - and a 1,683-test pytest suite
 (about 15,400 lines).**
 
 **Contents:** 1. Architecture · 2. Module reference (2a Core, 2b Security,
@@ -104,7 +104,10 @@ root-owned at `/usr/lib/atropa/atropa-helper`. The shipped policy
 annotates that path with its own action and `auth_admin_keep`, so one
 password covers polkit's keep window (five minutes by default) and a
 multi-step change asks once. Without the helper - a source checkout - calls
-fall back to direct pkexec and ask per command; nothing breaks.
+fall back to direct pkexec and ask per command; nothing breaks. Only a
+*missing* helper falls back: one that exists but this account can't stat
+or run (a broken install, or an SELinux denial for a confined user) raises
+a `PrivilegeError` saying why, rather than hiding it behind extra prompts.
 
 Caching authorization makes the helper's reach what a process running as
 the user gets for free during the keep window, so it is kept narrow:
@@ -898,7 +901,21 @@ The **dedicated** AppArmor module (richer than `hardening.py`'s basic toggle).
 
 ### SELinux (`selinux.py`, `denial_advice.py`, `te_lint.py`, `selinux_programs.py`)
 
-Three pages plus Build Policy (below):
+Three pages plus Build Policy (below).
+
+**Store-managed systems.** Some systems install SELinux policy only
+through their own policy-store tooling (backup, gate, install for the next
+boot), and mark it by creating `~/.config/atropa/store-synced`
+(`$XDG_CONFIG_HOME/atropa/store-synced` is checked too). refpolicy-atropa's
+policy-cycle writes it. A module Atropa installed with `semodule -i` would
+be a *foreign module* that tooling refuses to install over until it's
+removed with `semodule -n -r <name>`. While the marker exists, every module
+install (`compile_and_load_te`, `install_pp_file`, the shared Install
+dialog) and Build Policy's `make install load` are refused with
+`selinux.StoreManaged`, and the pages say why instead of confirming. Only
+the file's existence counts - its contents aren't kept current - and it is
+checked in the GUI process at click time (the helper's HOME is root's, and
+the marker can appear while Atropa is open). Without it, nothing changes.
 
 - **SELinux** (`pages/selinux.py`) - configuration only: status, enforcing mode (lock + confirm),
   relabel, restorecon, booleans, and a row that opens Denials.
@@ -1656,7 +1673,7 @@ Pages that need fresh data have their own Refresh/Re-scan button.
 
 ## 4. Testing
 
-**The suite**: `tests/`, 1,678 tests in 56 files - one `test_<module>.py`
+**The suite**: `tests/`, 1,683 tests in 56 files - one `test_<module>.py`
 per backend module plus the helper (`test_helper.py`,
 `test_helper_backups.py`, `test_helper_shapes.py`), `test_resources.py`,
 `test_stock_configs.py`, `test_te_lint.py` and the GTK smoke test - run with

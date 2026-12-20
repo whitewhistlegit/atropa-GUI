@@ -59,7 +59,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from .privilege import CommandResult, backup_file, run_privileged, run_privileged_streaming, run_unprivileged_streaming
-from .selinux import SELINUX_CONFIG, relabel_filesystem
+from .selinux import SELINUX_CONFIG, relabel_filesystem, require_unmanaged_store
 
 SELINUX_ROOT = Path("/etc/selinux")
 # build.conf's NAME becomes a directory name under /etc/selinux and the
@@ -140,6 +140,7 @@ def install(source_dir: str, on_line: Callable[[str], None]) -> CommandResult:
     Does NOT touch /etc/selinux/config, so the running system stays on
     its current policy - see activate() for the switch.
     """
+    require_unmanaged_store("'make install load'")
     if not _make_available():
         raise RuntimeError("'make' isn't installed. Install it with: pacman -S make")
     _require_source_dir(source_dir)

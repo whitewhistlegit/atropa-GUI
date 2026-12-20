@@ -11,6 +11,7 @@ doesn't assume any particular policy or package name.
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 from dataclasses import dataclass, field
@@ -21,6 +22,56 @@ from . import denial_advice, te_lint
 from .privilege import CommandResult, backup_file, run_privileged, run_privileged_streaming, run_unprivileged
 
 SELINUX_CONFIG = Path("/etc/selinux/config")
+
+# A policy store managed by other tooling writes this marker (refpolicy-
+# atropa's policy-cycle does, when a system moves to its store-only install
+# path). Its policy changes then go through that tooling's own install -
+# backup, gate, next boot - and a module installed with semodule -i becomes
+# a foreign module that tooling refuses to install over. Existence is the
+# whole signal: the contents aren't kept current. The literal ~/.config
+# path is the one such tooling writes; $XDG_CONFIG_HOME is checked too.
+STORE_MARKER_NAME = "atropa/store-synced"
+
+
+class StoreManaged(RuntimeError):
+    """Refused: this system's policy store is managed by other tooling."""
+
+
+def store_marker_candidates() -> list[Path]:
+    candidates = [Path.home() / ".config" / STORE_MARKER_NAME]
+    xdg = os.environ.get("XDG_CONFIG_HOME", "")
+    if xdg and os.path.isabs(xdg):
+        candidates.append(Path(xdg) / STORE_MARKER_NAME)
+    return candidates
+
+
+def store_marker() -> Path | None:
+    """The store-managed marker, if it exists - checked as the user (the helper's HOME is root's)."""
+    for path in store_marker_candidates():
+        try:
+            if path.is_file():
+                return path
+        except OSError:
+            continue
+    return None
+
+
+STORE_MANAGED_HEADING = "Policy changes go through the policy store"
+
+
+def store_managed_reason(action: str) -> str:
+    marker = store_marker()
+    return (
+        f"{action} is turned off: {marker} says this system's SELinux policy store is managed by other tooling, "
+        "whose own install backs up, checks and installs policy changes for the next boot. A module installed "
+        "here would be a foreign module it refuses to install over until it's removed with "
+        "'semodule -n -r <name>'. Put the change in the policy source and install it through that tooling instead."
+    )
+
+
+def require_unmanaged_store(action: str) -> None:
+    if store_marker() is not None:
+        raise StoreManaged(store_managed_reason(action))
 
 # Which package ships each SELinux tool Atropa runs. All of them are
 # AUR-only on Arch - "pacman -S policycoreutils" just says "target not
@@ -463,6 +514,7 @@ def compile_and_load_te(te_content: str, module_name: str, acknowledged=()) -> C
     compiled files move from modules/ to approved/. Refused (LintRefused)
     while te_lint finds something dangerous that isn't in `acknowledged`.
     """
+    require_unmanaged_store("Installing modules from Atropa")
     if not shutil.which("semodule"):
         raise missing_tool_error("semodule")
     _validate_module_name(module_name)
@@ -548,6 +600,7 @@ def install_pp_file(pp_path: str, acknowledged=()) -> CommandResult:
     semodule -i. If it was sitting in the pending modules/ directory, its
     files move to approved/ on success.
     """
+    require_unmanaged_store("Installing modules from Atropa")
     if not shutil.which("semodule"):
         raise missing_tool_error("semodule")
     path = Path(pp_path)

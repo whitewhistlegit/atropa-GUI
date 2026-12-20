@@ -5,7 +5,7 @@ import subprocess
 
 import pytest
 
-from atropa.backend import refpolicy_build
+from atropa.backend import refpolicy_build, selinux
 
 
 def _install_streaming(monkeypatch, lines, returncode=0):
@@ -160,6 +160,15 @@ def test_install_runs_make_install_privileged(monkeypatch, fake_run, fake_which,
     assert "Installing modules" in lines
     # load is what builds the compiled policy and store; install alone left nothing to boot into
     assert captured["argv"] == ["pkexec", "make", "-C", source_dir, "install", "load"]
+
+
+def test_install_is_refused_on_a_store_managed_system(monkeypatch, fake_run, fake_which, source_dir, store_marker):
+    store_marker.write_text("")
+    fake_which.add("make")
+    captured = _install_streaming(monkeypatch, [], returncode=0)
+    with pytest.raises(selinux.StoreManaged, match="make install load"):
+        refpolicy_build.install(source_dir, lambda _l: None)
+    assert "argv" not in captured
 
 
 def test_install_hands_root_created_files_back(monkeypatch, fake_run, fake_which, source_dir):

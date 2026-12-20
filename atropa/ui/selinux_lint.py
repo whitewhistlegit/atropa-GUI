@@ -15,7 +15,7 @@ gi.require_version("Adw", "1")
 
 from gi.repository import Adw, Gtk  # noqa: E402
 
-from atropa.backend import te_lint
+from atropa.backend import selinux, te_lint
 
 _SEVERITY_LABEL = {te_lint.DANGEROUS: "Dangerous", te_lint.REVIEW: "Review", te_lint.NOTE: "Note"}
 
@@ -35,6 +35,11 @@ def install(page, heading: str, body: str, findings: list, install_fn: Callable[
     Without dangerous findings this is a normal confirm (listing the Review
     ones); with them, Install stays disabled until each one is ticked.
     """
+    # Checked at click time, not when the page loaded: the marker can appear
+    # while Atropa is open. The backend refuses too.
+    if selinux.store_marker() is not None:
+        page.inform(selinux.STORE_MANAGED_HEADING, selinux.store_managed_reason("Installing modules from Atropa"))
+        return
     dangerous = [f for f in findings if f.severity == te_lint.DANGEROUS]
     review = [f for f in findings if f.severity == te_lint.REVIEW]
 

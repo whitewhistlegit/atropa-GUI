@@ -698,14 +698,33 @@ def test_missing_helper_keeps_the_old_per_command_pkexec(tmp_path, monkeypatch, 
     assert fake_run.last_call() == ["pkexec", "true"]
 
 
-def test_a_non_executable_helper_is_ignored(tmp_path, monkeypatch, fake_run, fake_which):
+def test_a_helper_this_account_cant_run_is_an_error_not_a_fallback(tmp_path, monkeypatch, fake_run, fake_which):
+    """It exists, so this isn't a source checkout: a broken install or a
+    policy denial. Falling back to per-command pkexec hid both."""
     helper = _installed_helper(tmp_path)
     helper.chmod(0o644)
     monkeypatch.setattr(privilege, "HELPER_PATH", helper)
 
-    privilege.run_privileged(["true"])
+    with pytest.raises(PrivilegeError, match="isn't allowed to run it"):
+        privilege.run_privileged(["true"])
+    assert fake_run.calls == []
 
-    assert fake_run.last_call() == ["pkexec", "true"]
+
+def test_a_helper_that_cant_even_be_looked_at_is_an_error(tmp_path, monkeypatch, fake_run, fake_which):
+    helper = _installed_helper(tmp_path)
+    monkeypatch.setattr(privilege, "HELPER_PATH", helper)
+    real_stat = type(helper).stat
+
+    def denied(self, *args, **kwargs):
+        if self == helper:
+            raise PermissionError(13, "Permission denied")
+        return real_stat(self, *args, **kwargs)
+
+    monkeypatch.setattr(type(helper), "stat", denied)
+    monkeypatch.setattr(privilege, "helper_available", lambda: False)
+
+    with pytest.raises(PrivilegeError, match="can't be read"):
+        privilege.run_privileged(["true"])
 
 
 def test_helper_is_used_with_the_sudo_fallback_too(tmp_path, monkeypatch, fake_run, fake_which):

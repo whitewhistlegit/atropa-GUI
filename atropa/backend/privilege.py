@@ -212,6 +212,25 @@ def _installed(path: Path) -> bool:
         return False
 
 
+def _unusable_reason(path: Path) -> str | None:
+    """
+    None when `path` is missing (or usable); otherwise why this user can't run
+    it. A helper that exists but can't be run is a broken install or a policy
+    denial - not a source checkout - so it mustn't quietly fall back.
+    """
+    try:
+        st = path.stat()
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        return f"it can't be read ({exc.strerror or exc})"
+    if not path.is_file():
+        return "it isn't a regular file"
+    if not os.access(path, os.X_OK):
+        return f"this account isn't allowed to run it (mode {st.st_mode & 0o7777:o})"
+    return None
+
+
 def helper_available() -> bool:
     """True when the root-owned helper is installed and executable."""
     return _installed(HELPER_PATH)
@@ -227,7 +246,9 @@ def _resolve_privileged_prefix(argv: list[str]) -> list[str]:
     matches the helper's polkit action (allow_active=auth_admin_keep), so
     the first authentication is remembered for the next few minutes. Without
     it - a source checkout, or an install that skipped install.sh - the old
-    per-command pkexec behavior is kept rather than failing outright.
+    per-command pkexec behavior is kept rather than failing outright. A
+    helper that exists but this account can't run raises instead: falling
+    back there hid broken installs and policy denials behind extra prompts.
 
     Root-equivalent operations go to the ask helper instead, whose action
     is never remembered. An install from before it existed has only the
@@ -244,7 +265,14 @@ def _resolve_privileged_prefix(argv: list[str]) -> list[str]:
             "privileged actions in Atropa."
         )
     if not helper_available():
-        return prefix
+        reason = _unusable_reason(HELPER_PATH)
+        if reason is None:  # not installed: a source checkout keeps per-command pkexec
+            return prefix
+        raise PrivilegeError(
+            f"{HELPER_PATH} is installed, but {reason}. Atropa won't fall back to asking for your password "
+            "for every command: reinstall Atropa (the package or install.sh), or check the SELinux "
+            "policy for your account."
+        )
     from atropa import helper as helper_policy  # the installed helper's own rules
 
     if helper_policy.needs_fresh_auth(argv):

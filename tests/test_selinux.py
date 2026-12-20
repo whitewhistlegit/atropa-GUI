@@ -1435,3 +1435,35 @@ def test_review_all_denials_keeps_its_lines_for_drafting(monkeypatch):
     monkeypatch.setattr(selinux, "list_semodules", lambda: [])
     review = selinux.review_all_denials(source="journal", since_setup_mode=False)
     assert review.lines == lines
+
+
+# -- store-managed systems -----------------------------------------------------
+
+def test_no_marker_means_installs_behave_as_before(store_marker):
+    assert selinux.store_marker() is None
+    selinux.require_unmanaged_store("Installing")  # doesn't raise
+
+
+def test_a_store_managed_system_refuses_module_installs(fake_run, fake_which, store_marker, tmp_path):
+    store_marker.write_text("synced_at=whenever\n")
+    fake_which.add("semodule")
+    pp = tmp_path / "mymod.pp"
+    pp.write_bytes(b"x")
+    with pytest.raises(selinux.StoreManaged, match="semodule -n -r"):
+        selinux.install_pp_file(str(pp))
+    with pytest.raises(selinux.StoreManaged):
+        selinux.compile_and_load_te("module mymod 1.0;", "mymod")
+    assert not any(call[:2] == ["pkexec", "semodule"] for call in fake_run.calls)
+
+
+def test_the_marker_is_looked_for_under_home_config_and_xdg(monkeypatch, tmp_path):
+    from tests import conftest
+
+    home, xdg = tmp_path / "home", tmp_path / "xdg"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(xdg))
+    assert conftest._REAL_STORE_MARKER_CANDIDATES() == [
+        home / ".config/atropa/store-synced", xdg / "atropa/store-synced",
+    ]
+    monkeypatch.setenv("XDG_CONFIG_HOME", "relative/ignored")
+    assert conftest._REAL_STORE_MARKER_CANDIDATES() == [home / ".config/atropa/store-synced"]

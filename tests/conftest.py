@@ -225,3 +225,23 @@ def module_dirs(monkeypatch, tmp_path):
     monkeypatch.setattr(selinux, "SETUP_MODE_STATE_FILE", review_base / "setup_mode_state.json")
     monkeypatch.setattr(selinux, "LAST_REVIEW_FILE", review_base / "last_review.json")
     return modules_dir, approved_dir
+
+
+_REAL_STORE_MARKER_CANDIDATES = None
+
+
+@pytest.fixture(autouse=True)
+def store_marker(monkeypatch, tmp_path):
+    """
+    A developer's machine may be store-managed (~/.config/atropa/store-synced),
+    which turns off every module install: point the check at tmp_path, where
+    the marker exists only if a test creates it.
+    """
+    from atropa.backend import selinux
+
+    global _REAL_STORE_MARKER_CANDIDATES
+    if _REAL_STORE_MARKER_CANDIDATES is None:
+        _REAL_STORE_MARKER_CANDIDATES = selinux.store_marker_candidates
+    marker = tmp_path / "store-synced"
+    monkeypatch.setattr(selinux, "store_marker_candidates", lambda: [marker])
+    return marker
