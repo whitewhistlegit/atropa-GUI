@@ -26,32 +26,77 @@ def test_firewall_backend_none_when_neither_installed(fake_which):
     assert security.firewall_backend() == "none"
 
 
-def test_firewall_status_ufw_active(fake_run, fake_which):
+def _no_root(fake_run) -> bool:
+    return not any(call[0] in ("pkexec", "sudo") for call in fake_run.calls)
+
+
+def test_firewall_status_ufw_active_without_root(fake_run, fake_which, ufw_conf):
     fake_which.add("ufw")
-    fake_run.set_response(
-        ["pkexec", "ufw", "status", "verbose"],
-        stdout="Status: active\nLogging: on (low)\n22/tcp ALLOW IN Anywhere\n",
-    )
+    ufw_conf.write_text("# /etc/ufw/ufw.conf\nENABLED=yes\nLOGLEVEL=low\n")
+    fake_run.set_response(["systemctl", "is-active", "ufw"], stdout="active\n")
     status = security.firewall_status()
-    assert status.backend == "ufw"
-    assert status.active is True
-    assert "22/tcp ALLOW IN Anywhere" in status.rules
-    assert not any(r.startswith("Status") for r in status.rules)
+    assert (status.backend, status.active, status.note) == ("ufw", True, "")
+    # `ufw status` needs root, and a prompt on page load counts toward faillock.
+    assert _no_root(fake_run)
 
 
-def test_firewall_status_ufw_inactive(fake_run, fake_which):
+def test_firewall_status_ufw_disabled(fake_run, fake_which, ufw_conf):
     fake_which.add("ufw")
-    fake_run.set_response(["pkexec", "ufw", "status", "verbose"], stdout="Status: inactive\n")
+    ufw_conf.write_text("ENABLED=no\n")
+    assert security.firewall_status().active is False
+    assert _no_root(fake_run)
+
+
+def test_firewall_status_ufw_enabled_but_its_unit_isnt_running(fake_run, fake_which, ufw_conf):
+    fake_which.add("ufw")
+    ufw_conf.write_text("ENABLED=yes\n")
+    fake_run.set_response(["systemctl", "is-active", "ufw"], stdout="inactive\n", returncode=3)
+    status = security.firewall_status()
+    assert status.active is False
+    assert "ufw.service isn't running" in status.note
+
+
+def test_firewall_status_ufw_unreadable_conf_is_inactive(fake_run, fake_which, ufw_conf):
+    fake_which.add("ufw")
+    fake_run.set_response(["systemctl", "is-active", "ufw"], stdout="active\n")
     assert security.firewall_status().active is False
 
 
 def test_firewall_status_firewalld(fake_run, fake_which):
     fake_which.add("firewall-cmd")
     fake_run.set_response(["systemctl", "is-active", "firewalld"], stdout="active\n")
-    fake_run.set_response(["pkexec", "firewall-cmd", "--list-all"], stdout="public\n  services: ssh\n")
     status = security.firewall_status()
     assert status.backend == "firewalld"
     assert status.active is True
+    assert _no_root(fake_run)
+
+
+def test_firewall_rules_ufw_asks_for_root(fake_run, fake_which):
+    fake_which.add("ufw")
+    fake_run.set_response(
+        ["pkexec", "ufw", "status", "verbose"],
+        stdout="Status: active\nLogging: on (low)\n22/tcp ALLOW IN Anywhere\n",
+    )
+    result = security.firewall_rules()
+    assert result.ok
+    assert "22/tcp ALLOW IN Anywhere" in result.stdout.splitlines()
+    assert "Status" not in result.stdout
+
+
+def test_firewall_rules_firewalld(fake_run, fake_which):
+    fake_which.add("firewall-cmd")
+    fake_run.set_response(["pkexec", "firewall-cmd", "--list-all"], stdout="public\n  services: ssh\n")
+    assert "services: ssh" in security.firewall_rules().stdout
+
+
+def test_opening_quick_setup_or_the_audit_never_asks_for_a_password(fake_run, fake_which, ufw_conf):
+    from atropa.backend import hardening, quicksetup
+    fake_which.add("ufw")
+    ufw_conf.write_text("ENABLED=yes\n")
+    quicksetup.status_summary()
+    quicksetup.desktop_baseline()
+    hardening.run_audit()
+    assert _no_root(fake_run), [c for c in fake_run.calls if c[0] in ("pkexec", "sudo")]
 
 
 def test_firewall_status_none_backend(fake_which):
@@ -71,7 +116,7 @@ def test_firewall_enable_ufw(fake_run, fake_which):
     # Enabling the unit is what brings the rules back after a reboot on Arch.
     assert fake_run.calls[-2:] == [
         ["pkexec", "ufw", "--force", "enable"],
-        ["pkexec", "systemctl", "enable", "ufw"],
+        ["pkexec", "systemctl", "enable", "--now", "ufw"],
     ]
 
 
@@ -79,7 +124,7 @@ def test_firewall_enable_ufw_stops_when_ufw_fails(fake_run, fake_which):
     fake_which.add("ufw")
     fake_run.set_response(["pkexec", "ufw", "--force", "enable"], returncode=1, stderr="ERROR: problem running")
     assert not security.firewall_enable().ok
-    assert ["pkexec", "systemctl", "enable", "ufw"] not in fake_run.calls
+    assert not any(call[:3] == ["pkexec", "systemctl", "enable"] for call in fake_run.calls)
 
 
 def test_firewall_disable_ufw_also_disables_the_unit(fake_run, fake_which):
@@ -87,7 +132,7 @@ def test_firewall_disable_ufw_also_disables_the_unit(fake_run, fake_which):
     security.firewall_disable()
     assert fake_run.calls[-2:] == [
         ["pkexec", "ufw", "disable"],
-        ["pkexec", "systemctl", "disable", "ufw"],
+        ["pkexec", "systemctl", "disable", "--now", "ufw"],
     ]
 
 

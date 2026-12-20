@@ -49,6 +49,9 @@ class Rule:
     perm_set: str = ""  # a policy set that is exactly perms
     coverage: str | None = None  # None unchecked, "" not granted, "allowed", or "boolean:a,b" (granted when on)
     declared: bool = False  # added from the path explorer, not from a denial
+    malformed: int = 0  # permission names in the denial text that weren't identifiers, dropped
+    dropped: frozenset = frozenset()  # permissions the policy source's class doesn't have, dropped
+    unknown_class: bool = False  # the policy source has no such class: the rule is skipped
 
     @property
     def key(self) -> tuple[str, str, str]:
@@ -71,11 +74,19 @@ def rules_from_denials(lines: list[str]) -> dict[str, list[Rule]]:
         src, tgt, cls = _ctype(fields.get("scontext", "")), _ctype(fields.get("tcontext", "")), fields.get("tclass", "")
         if not (_IDENT.match(src or "-") and _IDENT.match(tgt or "-") and _IDENT.match(cls or "-")):
             continue
+        # Everything here ends up in the .te, which m4 expands at Build:
+        # denial text from a saved log, a bug report or a paste could put an
+        # m4 command between the braces. Keep only names that are identifiers.
+        names = m.group(1).split()
+        perms = frozenset(p for p in names if _IDENT.match(p))
+        if not perms:
+            continue
         key = (src, "self" if tgt == src else tgt, cls)
         rule = rules.get(key)
         if rule is None:
             rule = rules[key] = Rule(src, key[1], cls, frozenset())
-        rule.perms = rule.perms | frozenset(m.group(1).split())
+        rule.perms = rule.perms | perms
+        rule.malformed += len(names) - len(perms)
         rule.count += 1
         comm = fields.get("comm", "")
         if comm and comm not in rule.programs:
@@ -88,8 +99,20 @@ def rules_from_denials(lines: list[str]) -> dict[str, list[Rule]]:
 
 
 def annotate(rules: list[Rule], kb: PolicyKB) -> None:
-    """Attach the policy's interface choices and permission-set name to each rule."""
+    """
+    Drop permissions the policy source's class doesn't have (skipping the
+    rule when none are left, or the class itself is unknown), then attach
+    the policy's interface choices and permission-set name to each rule.
+    """
     for rule in rules:
+        if kb.classes:
+            known = kb.perms_for(rule.tclass)
+            rule.unknown_class = known is None
+            extra = rule.perms - frozenset(known or ())
+            if extra:
+                rule.perms, rule.dropped = rule.perms - extra, rule.dropped | extra
+            if not rule.perms:
+                rule.decision, rule.iface = SKIP, ""
         rule.choices = kb.suggest_interfaces(rule.src, rule.tgt, rule.tclass, rule.perms)
         rule.perm_set = kb.perm_set_name(rule.tclass, rule.perms) or ""
         if rule.decision == IFACE and rule.iface not in [n for n, _ in rule.choices]:
@@ -143,6 +166,9 @@ def check_coverage(rules: list[Rule], checker) -> None:
     """Fill rule.coverage for rules not checked yet. Each lookup costs ~0.25 s: run it off the main thread."""
     for rule in rules:
         if rule.coverage is not None:
+            continue
+        if not rule.perms:
+            rule.coverage = ""
             continue
         verdict = checker.check(rule.src, rule.src if rule.tgt == "self" else rule.tgt, rule.tclass,
                                 sorted(rule.perms))
@@ -229,6 +255,13 @@ def render_perms(perms, set_name: str = "") -> str:
     return ps[0] if len(ps) == 1 else "{ " + " ".join(ps) + " }"
 
 
+def _writable(rule: Rule) -> bool:
+    """Every name the rule would write is an identifier - so m4 can't be handed anything else."""
+    names = [rule.src, rule.tgt, rule.tclass, *rule.perms]
+    names += [n for n in (rule.perm_set, rule.iface if rule.decision == IFACE else "") if n]
+    return bool(rule.perms) and all(_IDENT.match(n) for n in names)
+
+
 def gen_te(module: str, rules: list[Rule], decls: dict | None = None, own: list | None = None) -> str:
     """
     The module's .te in refpolicy style. `decls` ({type: [lines]}) are types
@@ -240,7 +273,7 @@ def gen_te(module: str, rules: list[Rule], decls: dict | None = None, own: list 
     decls, own = decls or {}, own or []
     plain, calls, used = [], [], {src for src, _, _, _ in own}
     for rule in rules:
-        if rule.decision == SKIP:
+        if rule.decision == SKIP or not _writable(rule):
             continue
         used.add(rule.src)
         if rule.decision == IFACE and rule.iface:

@@ -197,3 +197,40 @@ def test_merging_unions_permissions_and_forgets_stale_coverage():
            policy_draft.Rule("sshd_t", "etc_t", "dir", frozenset({"search"}), declared=True)]
     assert policy_draft.merge_rules(rules, new) == 1
     assert "lock" in etc.perms and etc.coverage is None
+
+
+# -- denial text is untrusted -----------------------------------------------
+
+MARKER_LINE = avc("read esyscmd(touch /tmp/atropa-pwned) `dnl'")
+
+
+def test_permission_names_that_arent_identifiers_never_reach_the_te():
+    rule = policy_draft.rules_from_denials([MARKER_LINE])["sshd_t"][0]
+    assert rule.perms == {"read"}
+    assert rule.malformed == 3
+    te = policy_draft.gen_te("atropa_dev_sshd", [rule])
+    assert "esyscmd" not in te and "dnl" not in te and "pwned" not in te
+    assert "allow sshd_t etc_t:file read;" in te.splitlines()
+
+
+def test_a_denial_with_no_valid_permission_names_is_ignored():
+    assert policy_draft.rules_from_denials([avc("esyscmd(id)")]) == {}
+
+
+def test_annotate_drops_permissions_the_class_lacks_and_skips_unknown_classes(kb):
+    rules = policy_draft.rules_from_denials([avc("read frobnicate"), avc("read", tclass="nosuchclass")])["sshd_t"]
+    policy_draft.annotate(rules, kb)
+    file_rule = next(r for r in rules if r.tclass == "file")
+    assert (file_rule.perms, file_rule.dropped) == ({"read"}, {"frobnicate"})
+    odd = next(r for r in rules if r.tclass == "nosuchclass")
+    assert odd.unknown_class and odd.decision == policy_draft.SKIP and not odd.perms
+    te = policy_draft.gen_te("atropa_dev_sshd", rules)
+    assert "frobnicate" not in te and "nosuchclass" not in te
+
+
+def test_gen_te_refuses_a_rule_with_a_name_m4_could_run():
+    bad = policy_draft.Rule("sshd_t", "etc_t", "file", frozenset({"read", "esyscmd(id)"}))
+    iface = policy_draft.Rule("sshd_t", "etc_t", "dir", frozenset({"search"}),
+                              decision=policy_draft.IFACE, iface="x')esyscmd(id")
+    te = policy_draft.gen_te("atropa_dev_sshd", [bad, iface])
+    assert "esyscmd" not in te and "allow" not in te

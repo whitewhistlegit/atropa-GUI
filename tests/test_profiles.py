@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from atropa.backend import profiles
+from tests.conftest import set_ufw
 
 # Same sandbox-environment leak as test_selinux.py/test_quicksetup.py: this
 # container has a real /sys/fs/selinux mount from the host.
@@ -38,7 +39,7 @@ def test_export_profile_has_required_top_level_fields(fake_run, fake_which):
 
 def test_export_profile_captures_configured_quicksetup_keys(fake_run, fake_which):
     fake_which.update({"ufw", "fail2ban-client"})
-    fake_run.set_response(["pkexec", "ufw", "status", "verbose"], stdout="Status: active\n")
+    set_ufw(fake_run, True)
     fake_run.set_response(["systemctl", "is-active", "fail2ban"], stdout="active\n")
     fake_run.set_response(["systemctl", "is-active", "apparmor"], stdout="inactive\n")
     fake_run.set_response(["systemctl", "is-active", "auditd"], stdout="inactive\n")
@@ -152,7 +153,7 @@ def test_load_profile_wrong_version_raises_value_error(tmp_path):
 
 def test_import_quicksetup_section_reapplies_captured_keys(fake_run, fake_which, privilege_paths):
     fake_which.add("ufw")
-    fake_run.set_response(["pkexec", "ufw", "status", "verbose"], stdout="Status: active\n")
+    set_ufw(fake_run, True)
 
     profile = {"atropa_profile_version": 1, "hostname": "x", "exported_at": "y", "quicksetup_keys": ["firewall"]}
     results = profiles.import_profile(profile, ["quicksetup"], lambda _l: None)

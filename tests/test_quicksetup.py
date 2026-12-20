@@ -7,6 +7,7 @@ import pytest
 
 from atropa.backend import quicksetup
 from atropa.backend.privilege import CommandResult
+from tests.conftest import set_ufw
 
 # The sandbox container this runs in has a real /sys/fs/selinux mount (from
 # the host), even though SELinux itself isn't in use here - same issue
@@ -66,7 +67,7 @@ def test_apply_firewall_installs_when_backend_missing(fake_run, fake_which, monk
     monkeypatch.setattr(security, "firewall_backend", fake_backend)
 
     fake_run.set_response(["pkexec", "pacman", "-S", "--needed", "--noconfirm", "ufw"], returncode=0)
-    fake_run.set_response(["pkexec", "ufw", "status", "verbose"], stdout="Status: inactive\n")
+    set_ufw(fake_run, False)
     fake_run.set_response(["systemctl", "is-active", "sshd"], stdout="inactive\n")
     fake_run.set_response(["pkexec", "ufw", "allow"], returncode=0)
     fake_run.set_response(["pkexec", "ufw", "--force", "enable"], returncode=0)
@@ -89,7 +90,7 @@ def test_apply_firewall_allows_ssh_port_before_enabling(fake_run, fake_which, mo
 
     fake_which.add("ufw")
     fake_which.add("sshd")
-    fake_run.set_response(["pkexec", "ufw", "status", "verbose"], stdout="Status: inactive\n")
+    set_ufw(fake_run, False)
     fake_run.set_response(["systemctl", "is-active", "sshd"], stdout="active\n")
     fake_run.set_response(["cat", str(conf)], stdout=conf.read_text())
     fake_run.set_response(["pkexec", "ufw", "allow"], returncode=0)
@@ -115,7 +116,7 @@ def test_apply_firewall_allows_every_port_sshd_listens_on(fake_run, fake_which, 
     fake_which.add("sshd")
     fake_run.set_response(["systemctl", "is-active", "sshd"], stdout="active\n")
     fake_run.set_response(["cat", str(conf)], stdout=conf.read_text())
-    fake_run.set_response(["pkexec", "ufw", "status", "verbose"], stdout="Status: inactive\n")
+    set_ufw(fake_run, False)
 
     assert quicksetup._apply_firewall(lambda _l: None).ok
 
@@ -138,7 +139,7 @@ def test_apply_firewall_does_not_enable_when_allowing_ssh_fails(fake_run, fake_w
     fake_which.add("sshd")
     fake_run.set_response(["systemctl", "is-active", "sshd"], stdout="active\n")
     fake_run.set_response(["cat", str(conf)], stdout=conf.read_text())
-    fake_run.set_response(["pkexec", "ufw", "status", "verbose"], stdout="Status: inactive\n")
+    set_ufw(fake_run, False)
     fake_run.set_response(["pkexec", "ufw", "allow"], returncode=126, stderr="Request dismissed")
     lines: list[str] = []
 
@@ -172,7 +173,7 @@ def test_apply_firewall_firewalld_stopped_allows_ssh_offline_then_enables(fake_r
 
 def test_apply_firewall_skips_when_already_active(fake_run, fake_which):
     fake_which.add("ufw")
-    fake_run.set_response(["pkexec", "ufw", "status", "verbose"], stdout="Status: active\n")
+    set_ufw(fake_run, True)
 
     result = quicksetup._apply_firewall(lambda _l: None)
     assert result.ok
@@ -190,7 +191,7 @@ def test_apply_firewall_desktop_opens_no_ports(fake_run, fake_which):
     """With no sshd there is nothing to keep reachable, so the firewall goes
     on without the server-shaped port-22 exception."""
     fake_which.add("ufw")
-    fake_run.set_response(["pkexec", "ufw", "status", "verbose"], stdout="Status: inactive\n")
+    set_ufw(fake_run, False)
     fake_run.set_response(["systemctl", "is-active", "sshd"], stdout="inactive\n")
     lines: list[str] = []
 
@@ -209,7 +210,7 @@ def _sshd_installed_but_stopped(fake_run, fake_which, monkeypatch, tmp_path):
     monkeypatch.setattr(security, "SSHD_CONFIG", conf)
     fake_which.add("ufw")
     fake_which.add("sshd")
-    fake_run.set_response(["pkexec", "ufw", "status", "verbose"], stdout="Status: inactive\n")
+    set_ufw(fake_run, False)
     fake_run.set_response(["systemctl", "is-active", "sshd"], stdout="inactive\n")
     fake_run.set_response(["cat", str(conf)], stdout=conf.read_text())
     fake_run.set_response(["pkexec", "ufw", "allow"], returncode=0)
@@ -527,7 +528,7 @@ def test_apply_single_refuses_a_locked_item_that_was_not_unlocked(fake_run, fake
 
 def test_apply_items_runs_in_fixed_safe_order_regardless_of_input_order(fake_run, fake_which, privilege_paths):
     fake_which.update({"ufw", "fail2ban-client", "sestatus"})
-    fake_run.set_response(["pkexec", "ufw", "status", "verbose"], stdout="Status: active\n")
+    set_ufw(fake_run, True)
     fake_run.set_response(["systemctl", "is-active", "fail2ban"], stdout="active\n")
     fake_run.set_response(["pkexec", "tee"], returncode=0)
     fake_run.set_response(["pkexec", "systemctl", "restart", "fail2ban"], returncode=0)
@@ -549,7 +550,7 @@ def test_apply_items_runs_in_fixed_safe_order_regardless_of_input_order(fake_run
 
 def test_apply_items_only_runs_requested_keys(fake_run, fake_which):
     fake_which.add("ufw")
-    fake_run.set_response(["pkexec", "ufw", "status", "verbose"], stdout="Status: active\n")
+    set_ufw(fake_run, True)
 
     lines = []
     results = quicksetup.apply_items(["firewall"], lines.append)
@@ -588,7 +589,7 @@ def test_apply_items_keeps_going_when_a_step_raises(monkeypatch):
 
 def test_apply_single_runs_exactly_that_item(fake_run, fake_which):
     fake_which.add("ufw")
-    fake_run.set_response(["pkexec", "ufw", "status", "verbose"], stdout="Status: active\n")
+    set_ufw(fake_run, True)
 
     lines = []
     result = quicksetup.apply_single("firewall", lines.append)
@@ -657,7 +658,7 @@ def test_desktop_baseline_applies_and_reports_the_three_desktop_facts(
     monkeypatch.setattr(boot_security, "EFI_DIR", tmp_path / "efi")
     monkeypatch.setattr(boot_security, "CRYPTTAB", tmp_path / "crypttab")
     fake_which.add("ufw")
-    fake_run.set_response(["pkexec", "ufw", "status", "verbose"], stdout="Status: active\n")
+    set_ufw(fake_run, True)
     fake_run.set_response(["systemctl", "is-active", "sshd"], stdout="inactive\n")
     fake_run.set_response(["findmnt"], stdout="/dev/mapper/root\n")
     fake_run.set_response(["lsblk"], stdout="root crypt\n")
