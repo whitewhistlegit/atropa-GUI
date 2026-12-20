@@ -382,3 +382,12 @@ def test_total_check_count_counts_every_check_in_the_report(fake_run, fake_which
     report = compliance.generate_report()
     assert report.total_check_count == sum(len(category.checks) for category in report.categories)
     assert report.scored_check_count <= report.total_check_count
+
+
+def test_report_without_root_asks_nothing_and_says_its_partial(fake_run, fake_which):
+    report = compliance.generate_report(privileged=False)
+    assert report.complete is False
+    checks = {c.name: c for cat in report.categories for c in cat.checks}
+    assert checks["Sudoers configuration"].status == "info"
+    assert "Partial" in compliance.render_markdown_report(report)
+    assert not any(call[0] in ("pkexec", "sudo") for call in fake_run.calls)
