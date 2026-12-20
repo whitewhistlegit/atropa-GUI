@@ -51,9 +51,21 @@ def test_firewall_status_ufw_enabled_but_its_unit_isnt_running(fake_run, fake_wh
     fake_which.add("ufw")
     ufw_conf.write_text("ENABLED=yes\n")
     fake_run.set_response(["systemctl", "is-active", "ufw"], stdout="inactive\n", returncode=3)
+    fake_run.set_response(["systemctl", "is-enabled", "ufw"], stdout="enabled\n")
     status = security.firewall_status()
-    assert status.active is False
-    assert "ufw.service isn't running" in status.note
+    # `ufw enable` loads the rules without starting the unit: not "inactive", unconfirmed.
+    assert (status.active, status.unconfirmed, status.starts_at_boot) == (False, True, True)
+    assert "needs root to check" in status.note and "reboot" not in status.note
+
+
+def test_firewall_status_ufw_enabled_unit_neither_running_nor_enabled(fake_run, fake_which, ufw_conf):
+    fake_which.add("ufw")
+    ufw_conf.write_text("ENABLED=yes\n")
+    fake_run.set_response(["systemctl", "is-active", "ufw"], stdout="inactive\n", returncode=3)
+    fake_run.set_response(["systemctl", "is-enabled", "ufw"], stdout="disabled\n", returncode=1)
+    status = security.firewall_status()
+    assert status.unconfirmed and status.starts_at_boot is False
+    assert "won't be loaded after a reboot" in status.note
 
 
 def test_firewall_status_ufw_unreadable_conf_is_inactive(fake_run, fake_which, ufw_conf):

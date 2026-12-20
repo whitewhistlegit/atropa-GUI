@@ -143,6 +143,7 @@ class SecurityPage(BasePage):
 
         self._suppress_signals = False
         self._ssh_status: security.SshStatus | None = None
+        self._fw_status: security.FirewallStatus | None = None
         self.refresh()
 
     def refresh(self) -> None:
@@ -165,13 +166,20 @@ class SecurityPage(BasePage):
             self.rules_row.set_subtitle(esc(str(error) if error else result.error))
             return False
         lines = result.lines
-        if result.loaded is False and self.fw_toggle.get_active():
-            # The unprivileged status said active; the firewall itself says not.
+        status = self._fw_status
+        if status is not None and result.loaded is not None and result.loaded != self.fw_toggle.get_active():
+            # The firewall itself, asked as root, overrules the unprivileged read - either way.
             self._suppress_signals = True
-            self.fw_toggle.set_active(False)
+            self.fw_toggle.set_active(result.loaded)
             self._suppress_signals = False
-            self.fw_status_row.set_title(self.fw_status_row.get_title().replace("active", "inactive"))
-            self.fw_status_row.set_subtitle("Configured on, but its rules aren't loaded - turn it on to load them")
+            self.fw_status_row.set_title(f"{status.backend} — {'active' if result.loaded else 'inactive'}")
+            if result.loaded:
+                self.fw_status_row.set_subtitle(
+                    "" if status.starts_at_boot is not False
+                    else "Its rules are loaded, but ufw.service isn't enabled, so they won't be after a reboot - "
+                         "turn the firewall off and on to enable it")
+            else:
+                self.fw_status_row.set_subtitle("Configured on, but its rules aren't loaded - turn it on to load them")
         self.rules_row.set_title(f"{len(lines)} line(s)" if lines else "No rules")
         self.rules_row.set_subtitle("")
         for line in lines[:30]:
@@ -187,14 +195,16 @@ class SecurityPage(BasePage):
             return False
 
         status = result
+        self._fw_status = status
         self._suppress_signals = True
         if status.backend == "none":
             self.fw_status_row.set_title("No firewall installed")
             self.fw_status_row.set_subtitle("Install 'ufw' or 'firewalld' to manage a firewall here")
             self.fw_toggle.set_sensitive(False)
         else:
-            self.fw_status_row.set_title(f"{status.backend} — {'active' if status.active else 'inactive'}")
-            self.fw_status_row.set_subtitle(esc(status.note))
+            state = "active" if status.active else ("not confirmed" if status.unconfirmed else "inactive")
+            self.fw_status_row.set_title(f"{status.backend} — {state}")
+            self.fw_status_row.set_subtitle(esc(status.note + (" - Show Rules checks" if status.unconfirmed else "")))
             self.fw_toggle.set_sensitive(True)
             self.fw_toggle.set_active(status.active)
         self._suppress_signals = False

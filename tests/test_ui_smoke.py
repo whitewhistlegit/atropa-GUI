@@ -184,3 +184,41 @@ def test_selinux_dev_page_shows_coverage_and_adds_picked_paths(tmp_path, monkeyp
     row = explorer.list.get_row_at_index(0)
     explorer.toggle(row)
     assert explorer.picked == [row.path]
+
+
+class _AskedForRoot(Exception):
+    pass
+
+
+def test_no_page_asks_for_a_password_just_by_opening(monkeypatch):
+    """
+    Every polkit prompt counts toward faillock and Cancel counts as a
+    failure, so a page that prompts on open can lock every login after a
+    few visits. Run each page's load-time work and fail on any privileged
+    call: those belong behind a click (Show Rules, Check, Show Profiles).
+    """
+    from atropa.backend import privilege
+    from atropa.ui.pages import BasePage
+
+    started = []
+    monkeypatch.setattr(BasePage, "run_async", lambda self, work, _done: started.append((type(self).__name__, work)))
+
+    def asked(argv):
+        raise _AskedForRoot(" ".join(argv))
+
+    monkeypatch.setattr(privilege, "_resolve_privileged_prefix", asked)
+    for module in _built_in_modules():
+        module.page()
+
+    prompting = {}
+    for page, work in started:
+        try:
+            work()
+        except _AskedForRoot as exc:
+            prompting.setdefault(page, str(exc))
+        except Exception:  # noqa: BLE001 - other failures on a test host aren't this test's business
+            pass
+    # Still prompting on open, to move behind a click next. A page leaving
+    # this set (fixed, or its file absent on this host) is fine; a new one isn't.
+    known = {"BootloaderPage", "CompliancePage", "HardeningPage", "InventoryHygienePage"}
+    assert set(prompting) <= known, {page: call for page, call in prompting.items() if page not in known}
