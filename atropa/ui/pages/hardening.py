@@ -186,6 +186,15 @@ class HardeningPage(BasePage):
         apply_all_row = Adw.ActionRow(title="Apply every rule set in one pass")
         apply_all_row.add_suffix(apply_all_audit_btn)
         self.audit_rules_group.add(apply_all_row)
+        # auditctl -l needs root: which sets are loaded is read only once
+        # asked, never on open - each polkit prompt counts toward faillock.
+        self._audit_rules_checked = False
+        self.audit_rules_state_row = Adw.ActionRow(
+            title="Loaded rule sets not checked", subtitle="Reading the loaded audit rules needs your password")
+        check_rules_btn = Gtk.Button(label="Check", valign=Gtk.Align.CENTER)
+        check_rules_btn.connect("clicked", lambda _b: self._check_audit_rules())
+        self.audit_rules_state_row.add_suffix(check_rules_btn)
+        self.audit_rules_group.add(self.audit_rules_state_row)
         self._audit_rule_rows: dict[str, Adw.ActionRow] = {}
         self._audit_rule_status_icons: dict[str, Gtk.Image] = {}
         for rule_set in audit_rules.RULE_SETS:
@@ -214,8 +223,14 @@ class HardeningPage(BasePage):
         self.run_async(hardening.faillock_status, self._on_faillock_loaded)
         self.run_async(hardening.pwquality_status, self._on_pwquality_loaded)
         self.run_async(hardening.su_restriction_status, self._on_su_loaded)
-        self._refresh_audit_rule_statuses()
+        if self._audit_rules_checked:
+            self._refresh_audit_rule_statuses()
         self._run_audit()
+
+    def _check_audit_rules(self) -> None:
+        self._audit_rules_checked = True
+        self.audit_rules_state_row.set_title("Checking loaded rule sets…")
+        self._refresh_audit_rule_statuses()
 
     def _refresh_audit_rule_statuses(self) -> None:
         # One auditctl -l (one password prompt) for every rule set, not one each.
@@ -224,6 +239,12 @@ class HardeningPage(BasePage):
     def _on_audit_rule_statuses_loaded(self, active_keys, error) -> bool:
         for key, icon in self._audit_rule_status_icons.items():
             icon.set_visible(not error and active_keys is not None and key in active_keys)
+        if error or active_keys is None:
+            self.audit_rules_state_row.set_title("Couldn't read the loaded rules")
+            self.audit_rules_state_row.set_subtitle(esc(str(error or "auditctl -l failed")))
+        else:
+            self.audit_rules_state_row.set_title(f"{len(active_keys)} of {len(self._audit_rule_rows)} rule sets loaded")
+            self.audit_rules_state_row.set_subtitle("Ticked below")
         return False
 
     def _run_audit(self) -> None:

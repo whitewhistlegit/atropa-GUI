@@ -9,7 +9,7 @@ design specs, kept for the reasoning behind decisions - is in
 code, this file is.
 
 Size: **about 27,000 lines of Python - 46 backend modules, 34 pages plus
-the plugin page, and the root helper - and a 1,714-test pytest suite
+the plugin page, and the root helper - and a 1,717-test pytest suite
 (about 15,400 lines).**
 
 **Contents:** 1. Architecture · 2. Module reference (2a Core, 2b Security,
@@ -83,6 +83,17 @@ wrapper around a `subprocess` call (via `privilege.py`), returning either a
 - `ui/pages/*.py` never runs a command directly; it only calls into `backend/`.
 
 ### Privilege model
+
+**No page asks for a password just by opening.** Every polkit prompt counts
+toward faillock, and Cancel counts as a failure, so a page that prompted
+on load could lock every login after a few visits. What needs root on a
+page sits behind a button - Show Rules (firewall), Check (loaded SELinux
+modules, loaded audit rules), Show Profiles (AppArmor), Show Boot Entries
+(a root-only grub.cfg), Run Full Check (Compliance: sudoers, empty
+passwords, root's PATH), Check as Root (account hygiene) - and the
+backends take a `privileged=False` mode that marks those checks "Not
+checked" (unscored). `test_ui_smoke.py` runs every page's load-time work
+and fails on any privileged call.
 
 The app runs as a normal user, never as root. `backend/privilege.py` is the
 **only** place that escalates:
@@ -1726,7 +1737,7 @@ Pages that need fresh data have their own Refresh/Re-scan button.
 
 ## 4. Testing
 
-**The suite**: `tests/`, 1,714 tests in 57 files - one `test_<module>.py`
+**The suite**: `tests/`, 1,717 tests in 57 files - one `test_<module>.py`
 per backend module plus the helper (`test_helper.py`,
 `test_helper_backups.py`, `test_helper_shapes.py`), `test_resources.py`,
 `test_stock_configs.py`, `test_te_lint.py` and the GTK smoke test - run with

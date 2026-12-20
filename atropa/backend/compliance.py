@@ -101,6 +101,7 @@ class ComplianceReport:
     # Default keeps older callers (and tests that build a report by hand)
     # working without knowing about the exposure framing.
     exposure: Exposure = field(default_factory=lambda: Exposure("unknown", ""))
+    complete: bool = True  # False: the checks that need root were left out (generate_report(privileged=False))
 
 
 def _selinux_module_checks() -> list:
@@ -129,7 +130,7 @@ def _selinux_module_checks() -> list:
     return [hardening.AuditCheck("Custom SELinux modules", "pass", f"{len(sources)} module(s), none dangerous")]
 
 
-def _extra_checks() -> list:
+def _extra_checks(privileged: bool = True) -> list:
     checks = []
 
     if hardening.faillock_wired_into_pam():
@@ -157,6 +158,9 @@ def _extra_checks() -> list:
     elif su.files:
         checks.append(hardening.AuditCheck("su restricted to wheel", "warn", "Any user who knows root's password can use su"))
 
+    if not privileged:
+        checks.append(hardening.AuditCheck("Sudoers configuration", "info", account_hygiene.NOT_CHECKED))
+        return checks
     try:
         result = security.sudoers_check()
         output = (result.stdout or result.stderr).strip()
@@ -182,8 +186,8 @@ def _inventory_checks() -> list:
     return [hardening.AuditCheck(f.title, f.status, f.detail) for f in inventory.scan_all()]
 
 
-def _account_hygiene_checks() -> list:
-    return [hardening.AuditCheck(f.title, f.status, f.detail) for f in account_hygiene.scan_all()]
+def _account_hygiene_checks(privileged: bool = True) -> list:
+    return [hardening.AuditCheck(f.title, f.status, f.detail) for f in account_hygiene.scan_all(privileged)]
 
 
 def _boot_checks() -> list:
@@ -349,8 +353,13 @@ def _exposure(signals: list[ExposureSignal]) -> Exposure:
     return Exposure(level, summary, signals)
 
 
-def generate_report() -> ComplianceReport:
-    checks = hardening.run_audit() + _extra_checks() + _boot_checks()
+def generate_report(privileged: bool = True) -> ComplianceReport:
+    """
+    The full report. privileged=False leaves out the checks that need root
+    (sudoers, empty passwords, root's PATH) as unscored "info" rows - what
+    the Compliance page runs on open, so opening it never asks for a password.
+    """
+    checks = hardening.run_audit() + _extra_checks(privileged) + _boot_checks()
 
     by_category: dict[str, list] = {}
     for check in checks:
@@ -364,7 +373,7 @@ def generate_report() -> ComplianceReport:
     # a fixed name->category mapping doesn't fit the same way it does for the
     # fixed, small set of hardening.run_audit() checks.
     by_category["Service Inventory"] = _inventory_checks()
-    by_category["Account & File Hygiene"] = _account_hygiene_checks()
+    by_category["Account & File Hygiene"] = _account_hygiene_checks(privileged)
 
     categories: list[CategoryScore] = []
     scored_total = 0.0
@@ -387,6 +396,7 @@ def generate_report() -> ComplianceReport:
         # Every check in the report - this used to count only the run_audit()
         # ones, so the header could claim "29 scored checks, 3 total".
         total_check_count=sum(len(cat_checks) for cat_checks in by_category.values()),
+        complete=privileged,
         exposure=_exposure(_exposure_signals(checks)),
     )
 
@@ -399,6 +409,7 @@ def render_markdown_report(report: ComplianceReport) -> str:
         "",
         f"- Host: `{report.hostname}`",
         f"- Generated: {report.generated_at}",
+        *([] if report.complete else ["- Partial: the checks that need root weren't run"]),
         f"- Overall score: {report.overall_score * 100:.0f}% ({report.scored_check_count} scored checks, "
         f"{report.total_check_count} total)",
         "",

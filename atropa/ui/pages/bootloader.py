@@ -57,7 +57,10 @@ class BootloaderPage(BasePage):
     def refresh(self) -> None:
         self.clear_rows(self.entries_group, getattr(self, "_entry_rows", []))
         self._entry_rows = [self.start_loading(self.entries_group, "Loading boot entries…")]
-        self.run_async(bootloader.get_info, self._on_loaded)
+        # grub.cfg is root-only: read the entries as root only once asked,
+        # never on open - each polkit prompt counts toward faillock.
+        privileged = getattr(self, "_entries_asked", False)
+        self.run_async(lambda: bootloader.get_info(privileged), self._on_loaded)
         self.clear_rows(self.params_group, self._param_rows)
         self._param_rows = [self.start_loading(self.params_group, "Reading kernel parameters…")]
         self._param_switches = {}
@@ -213,8 +216,20 @@ class BootloaderPage(BasePage):
             row = Adw.ActionRow(title="Couldn't read the boot entries", subtitle=esc(info.entries_error))
             self.entries_group.add(row)
             self._entry_rows.append(row)
+        elif info.entries_need_root:
+            row = Adw.ActionRow(title="Boot entries aren't loaded",
+                                subtitle="grub.cfg is readable only by root: showing them needs your password")
+            show_btn = Gtk.Button(label="Show Boot Entries", valign=Gtk.Align.CENTER)
+            show_btn.connect("clicked", lambda _b: self._show_entries())
+            row.add_suffix(show_btn)
+            self.entries_group.add(row)
+            self._entry_rows.append(row)
 
         return False
+
+    def _show_entries(self) -> None:
+        self._entries_asked = True
+        self.refresh()
 
     def _on_apply_timeout(self, _btn: Gtk.Button) -> None:
         seconds = int(self.timeout_row.get_value())

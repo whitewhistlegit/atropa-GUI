@@ -268,13 +268,27 @@ def _check_root_path() -> HygieneFinding:
     return HygieneFinding("root-path", "Root PATH integrity", "pass", checked)
 
 
-def scan_all() -> list[HygieneFinding]:
+# Shown for a check that needs root when the scan ran without it.
+NOT_CHECKED = "Not checked - it needs your password, so it runs only when you ask"
+
+
+def scan_all(privileged: bool = True) -> list[HygieneFinding]:
+    """
+    Every check. With privileged=False the two that need root (empty
+    password fields, root's PATH) come back as unscored "info" rows instead:
+    pages scan that way on open, since every polkit prompt counts toward
+    faillock, and run the full scan only when asked.
+    """
     findings: list[HygieneFinding] = []
     findings.extend(_check_file_perms())
     findings.extend(_check_duplicates())
     findings.append(_check_uid_zero())
     findings.append(_check_system_account_shells())
     findings.extend(_check_home_directories())
-    findings.append(_check_empty_passwords())
-    findings.append(_check_root_path())
+    if privileged:
+        findings.append(_check_empty_passwords())
+        findings.append(_check_root_path())
+    else:
+        findings.append(HygieneFinding("empty-password", "Empty password fields", "info", NOT_CHECKED))
+        findings.append(HygieneFinding("root-path", "Root PATH integrity", "info", NOT_CHECKED))
     return findings
