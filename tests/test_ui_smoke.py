@@ -206,6 +206,20 @@ def test_no_page_asks_for_a_password_just_by_opening(monkeypatch):
     def asked(argv):
         raise _AskedForRoot(" ".join(argv))
 
+    # Make the root-only files unreadable whatever the host: the GRUB menu
+    # otherwise reads without root on a machine where grub.cfg isn't 0600.
+    from atropa.backend import bootloader
+
+    real_read = bootloader.GRUB_CFG_PATH.__class__.read_text
+
+    def no_grub_cfg(path, *a, **k):
+        if path == bootloader.GRUB_CFG_PATH:
+            raise PermissionError(13, "Permission denied")
+        return real_read(path, *a, **k)
+
+    monkeypatch.setattr(bootloader.GRUB_CFG_PATH.__class__, "read_text", no_grub_cfg)
+    monkeypatch.setattr(bootloader, "detect", lambda: "grub")
+
     monkeypatch.setattr(privilege, "_resolve_privileged_prefix", asked)
     for module in _built_in_modules():
         module.page()
@@ -218,7 +232,4 @@ def test_no_page_asks_for_a_password_just_by_opening(monkeypatch):
             prompting.setdefault(page, str(exc))
         except Exception:  # noqa: BLE001 - other failures on a test host aren't this test's business
             pass
-    # Still prompting on open, to move behind a click next. A page leaving
-    # this set (fixed, or its file absent on this host) is fine; a new one isn't.
-    known = {"BootloaderPage", "CompliancePage", "HardeningPage", "InventoryHygienePage"}
-    assert set(prompting) <= known, {page: call for page, call in prompting.items() if page not in known}
+    assert prompting == {}

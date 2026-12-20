@@ -47,6 +47,7 @@ class BootloaderInfo:
     entries: list[BootEntry] = field(default_factory=list)
     default_timeout: str = ""
     entries_error: str = ""  # why the entries couldn't be read, when they couldn't
+    entries_need_root: bool = False  # grub.cfg is root-only and get_info(privileged=False) didn't ask
 
 
 def _exists(path: Path) -> bool:
@@ -160,12 +161,17 @@ def detect() -> str:
     return "unknown"
 
 
-def get_info() -> BootloaderInfo:
+def get_info(privileged: bool = True) -> BootloaderInfo:
+    """
+    privileged=False never asks for a password: GRUB entries the user can't
+    read come back with entries_need_root set instead of a privileged grep
+    (pages read that way on open - every polkit prompt counts toward faillock).
+    """
     kind = detect()
     if kind == "systemd-boot":
         return _systemd_boot_info()
     if kind == "grub":
-        return _grub_info()
+        return _grub_info(privileged)
     return BootloaderInfo(kind="unknown")
 
 
@@ -207,7 +213,11 @@ def _shell_word(value: str) -> str:
     return words[0] if words else ""
 
 
-def _grub_menu_lines() -> list[str]:
+class _NeedsRoot(Exception):
+    pass
+
+
+def _grub_menu_lines(privileged: bool = True) -> list[str]:
     """
     grub.cfg's top-level menuentry lines. grub-mkconfig writes the file with
     umask 077, so a normal user usually can't read it; then it's read with
@@ -220,6 +230,8 @@ def _grub_menu_lines() -> list[str]:
     except FileNotFoundError:
         return []
     except PermissionError:
+        if not privileged:
+            raise _NeedsRoot from None
         result = run_privileged(["grep", "-E", "^menuentry", str(GRUB_CFG_PATH)])
         if result.returncode not in (0, 1):  # 1: no entries
             detail = result.stderr.strip() or f"exit code {result.returncode}"
@@ -257,7 +269,7 @@ def _grub_entries(lines: list[str]) -> list[BootEntry]:
     return entries
 
 
-def _grub_info() -> BootloaderInfo:
+def _grub_info(privileged: bool = True) -> BootloaderInfo:
     timeout = ""
     if _exists(GRUB_DEFAULT_PATH):
         for line in GRUB_DEFAULT_PATH.read_text().splitlines():
@@ -265,13 +277,16 @@ def _grub_info() -> BootloaderInfo:
                 timeout = _shell_word(line.split("=", 1)[1])
 
     # A failed read of the entries leaves the rest of the page standing.
-    entries, entries_error = [], ""
+    entries, entries_error, need_root = [], "", False
     try:
-        entries = _grub_entries(_grub_menu_lines())
+        entries = _grub_entries(_grub_menu_lines(privileged))
+    except _NeedsRoot:
+        need_root = True
     except RuntimeError as exc:
         entries_error = str(exc)
 
-    return BootloaderInfo(kind="grub", entries=entries, default_timeout=timeout, entries_error=entries_error)
+    return BootloaderInfo(kind="grub", entries=entries, default_timeout=timeout, entries_error=entries_error,
+                          entries_need_root=need_root)
 
 
 def set_timeout(seconds: int) -> CommandResult:

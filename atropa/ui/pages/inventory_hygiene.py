@@ -58,6 +58,14 @@ class InventoryHygienePage(BasePage):
         rescan_hyg_btn.connect("clicked", lambda _b: self._scan_hygiene())
         self.hygiene_summary_row = Adw.ActionRow(title="Scanning…")
         self.hygiene_summary_row.add_suffix(rescan_hyg_btn)
+        # Empty passwords and root's PATH need root: checked only when asked,
+        # never on open - each polkit prompt counts toward faillock.
+        self._hygiene_full = False
+        self._hygiene_root_btn = Gtk.Button(label="Check as Root", valign=Gtk.Align.CENTER,
+                                            tooltip_text="Also checks empty password fields and root's PATH - "
+                                                         "asks for your password")
+        self._hygiene_root_btn.connect("clicked", lambda _b: self._scan_hygiene_as_root())
+        self.hygiene_summary_row.add_suffix(self._hygiene_root_btn)
         self.hygiene_group.add(self.hygiene_summary_row)
 
         self.refresh()
@@ -104,7 +112,13 @@ class InventoryHygienePage(BasePage):
         self.hygiene_summary_row.set_title(esc("Scanning accounts & files…"))
         self.clear_rows(self.hygiene_group, self._hygiene_rows)
         self._hygiene_rows = [self.start_loading(self.hygiene_group, "Checking accounts, homes, and permissions…")]
-        self.run_async(account_hygiene.scan_all, self._on_hygiene_scanned)
+        full = self._hygiene_full
+        self.run_async(lambda: account_hygiene.scan_all(full), self._on_hygiene_scanned)
+
+    def _scan_hygiene_as_root(self) -> None:
+        self._hygiene_full = True
+        self._hygiene_root_btn.set_visible(False)
+        self._scan_hygiene()
 
     def _on_hygiene_scanned(self, result, error) -> bool:
         for row in list(self._hygiene_rows):

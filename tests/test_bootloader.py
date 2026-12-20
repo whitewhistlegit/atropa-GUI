@@ -387,3 +387,14 @@ def test_reinstall_grub_refuses_automation(boot_env, fake_which, fake_run):
     boot_env.grub.write_text("GRUB_TIMEOUT=5\n")
     with pytest.raises(RuntimeError, match="grub-install"):
         bootloader.reinstall()
+
+
+def test_grub_info_without_root_asks_nothing_and_says_entries_need_root(boot_env, fake_which, fake_run, monkeypatch):
+    make_grub(boot_env, fake_which)
+    boot_env.grub_cfg.write_text("")
+    unreadable(monkeypatch, boot_env.grub_cfg)
+
+    info = bootloader.get_info(privileged=False)
+
+    assert (info.entries, info.entries_error, info.entries_need_root) == ([], "", True)
+    assert not any(call[0] in ("pkexec", "sudo") for call in fake_run.calls)

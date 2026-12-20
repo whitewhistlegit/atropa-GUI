@@ -35,6 +35,14 @@ class CompliancePage(BasePage):
         refresh_btn = Gtk.Button(label="Re-run", valign=Gtk.Align.CENTER)
         refresh_btn.connect("clicked", lambda _b: self.refresh())
         self.summary_row.add_suffix(refresh_btn)
+        # Opening the page runs only the checks that don't need root: every
+        # polkit prompt counts toward faillock, Cancel included.
+        self._full_btn = Gtk.Button(label="Run Full Check", valign=Gtk.Align.CENTER,
+                                    tooltip_text="Also checks sudoers, empty passwords and root's PATH - "
+                                                 "asks for your password")
+        self._full_btn.connect("clicked", lambda _b: self._run_full())
+        self.summary_row.add_suffix(self._full_btn)
+        self._full = False
         intro_group.add(self.summary_row)
 
         # The exposure summary is the headline; the CIS-style categories
@@ -50,7 +58,13 @@ class CompliancePage(BasePage):
     def refresh(self) -> None:
         self.summary_row.set_title("Generating report…")
         self.summary_row.set_subtitle("")
-        self.run_async(compliance.generate_report, self._on_report_loaded)
+        full = self._full
+        self.run_async(lambda: compliance.generate_report(full), self._on_report_loaded)
+
+    def _run_full(self) -> None:
+        self._full = True
+        self._full_btn.set_visible(False)
+        self.refresh()
 
     def _on_report_loaded(self, result, error) -> bool:
         if error:

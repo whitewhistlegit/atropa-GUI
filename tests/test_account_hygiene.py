@@ -263,3 +263,10 @@ def test_scan_all_aggregates_every_check(fake_passwd_db, fake_run, fake_which):
     assert "root-path" in keys
     assert any(k.startswith("perms-") for k in keys)
     assert any(k.startswith("home-") for k in keys)
+
+
+def test_scan_without_root_marks_the_root_only_checks_not_checked(fake_run, fake_which):
+    findings = {f.key: f for f in ah.scan_all(privileged=False)}
+    for key in ("empty-password", "root-path"):
+        assert findings[key].status == "info" and findings[key].detail == ah.NOT_CHECKED
+    assert not any(call[0] in ("pkexec", "sudo") for call in fake_run.calls)
