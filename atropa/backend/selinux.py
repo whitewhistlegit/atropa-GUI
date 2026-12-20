@@ -405,6 +405,10 @@ def list_semodules() -> list[str]:
     if not shutil.which("semodule"):
         return []
     result = run_privileged(["semodule", "-l"])
+    if not result.ok:
+        # A cancelled prompt or a denial isn't "nothing is loaded": callers
+        # would offer to reinstall every module.
+        raise RuntimeError(result.stderr.strip() or "semodule -l failed")
     names = []
     for line in result.stdout.strip().splitlines():
         line = line.strip()
@@ -625,14 +629,16 @@ def remove_semodule(module_name: str) -> CommandResult:
     return run_privileged(["semodule", "-r", module_name])
 
 
-def list_pending_modules() -> list[tuple[str, str]]:
+def list_pending_modules(loaded: set[str] | None = None) -> list[tuple[str, str]]:
     """
     Compiled .pp files sitting in the pending (modules/) directory - drafts
     that haven't been installed yet. Returns (module_name, pp_path) pairs.
+    Ones already loaded are left out when `loaded` (semodule -l's names,
+    which need root) is given; without it this never asks for a password.
     """
     if not REVIEW_MODULES_DIR.exists():
         return []
-    loaded = set(list_semodules())
+    loaded = loaded or set()
     return [
         (pp.stem, str(pp))
         for pp in sorted(REVIEW_MODULES_DIR.glob("*.pp"))
@@ -1183,7 +1189,12 @@ def classify_denials(grouped: list[GroupedDenial]) -> list[GroupedDenial]:
     class definitions don't know about, so there's nothing to match here.
     """
     approved_rules = _load_approved_allow_rules()
-    loaded = set(list_semodules())
+    if not approved_rules:
+        return grouped
+    try:
+        loaded = set(list_semodules())
+    except (RuntimeError, OSError):
+        return grouped  # can't tell what's loaded: leave the classifications as they are
 
     for denial in grouped:
         if denial.classification == "undefined_in_policy":
