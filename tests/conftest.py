@@ -199,6 +199,28 @@ def kernel_state(monkeypatch, tmp_path):
 
 
 @pytest.fixture(autouse=True)
+def ufw_conf(monkeypatch, tmp_path):
+    """
+    firewall_status() reads /etc/ufw/ufw.conf: point it under tmp_path so
+    no result depends on the developer's own firewall. Absent means disabled.
+    """
+    from atropa.backend import security
+
+    conf = tmp_path / "ufw.conf"
+    monkeypatch.setattr(security, "UFW_CONF", conf)
+    return conf
+
+
+def set_ufw(fake_run, active: bool) -> None:
+    """The firewall state firewall_status() reads without root: ufw.conf and ufw.service."""
+    from atropa.backend import security
+
+    security.UFW_CONF.write_text(f"ENABLED={'yes' if active else 'no'}\n")
+    fake_run.set_response(["systemctl", "is-active", "ufw"], stdout="active\n" if active else "inactive\n",
+                          returncode=0 if active else 3)
+
+
+@pytest.fixture(autouse=True)
 def no_host_policy(monkeypatch):
     """
     Denial Review asks the *running* SELinux policy (via setools) whether a

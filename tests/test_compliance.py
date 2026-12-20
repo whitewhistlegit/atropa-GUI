@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 from atropa.backend import account_hygiene, compliance, hardening
+from tests.conftest import set_ufw
 
 # Same sandbox-environment leak as test_selinux.py/test_quicksetup.py: this
 # container has a real /sys/fs/selinux mount from the host.
@@ -44,7 +45,7 @@ def _stub_all_checks_pass(fake_run, fake_which, monkeypatch, tmp_path):
     from atropa.backend import security as security_mod
 
     fake_which.update({"ufw", "sshd", "fail2ban-client", "aa-status", "auditctl", "arch-audit"})
-    fake_run.set_response(["pkexec", "ufw", "status", "verbose"], stdout="Status: active\n")
+    set_ufw(fake_run, True)
 
     conf = tmp_path / "sshd_config"
     conf.write_text("PermitRootLogin no\nPasswordAuthentication no\n")

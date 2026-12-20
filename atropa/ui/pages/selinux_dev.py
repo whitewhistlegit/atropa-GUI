@@ -33,7 +33,20 @@ _DECISION_LABELS = {
 
 
 def _rule_title(rule: policy_draft.Rule) -> str:
-    return f"{rule.tgt}:{rule.tclass} {policy_draft.render_perms(rule.perms)}"
+    return f"{rule.tgt}:{rule.tclass} {policy_draft.render_perms(rule.perms or rule.dropped)}"
+
+
+def _input_notes(rule: policy_draft.Rule) -> list[str]:
+    """What was dropped from the denial text before the rule was drafted."""
+    notes = []
+    if rule.unknown_class:
+        notes.append(f"The policy source has no class {rule.tclass}: skipped")
+    elif rule.dropped:
+        perms = ", ".join(sorted(rule.dropped))
+        notes.append(f"Not permissions of {rule.tclass} in the policy source, left out: {perms}")
+    if rule.malformed:
+        notes.append(f"Ignored {rule.malformed} permission name(s) in the denial text that weren't valid names")
+    return notes
 
 
 def _choice_options(rule: policy_draft.Rule) -> list[tuple[str, str, str]]:
@@ -322,13 +335,14 @@ class SelinuxDevPage(BasePage):
             where += f" · {rule.path}"
         origin = "added path" if rule.declared else f"{rule.count}×"
         subtitle = f"{origin} · {where}".strip(" ·")
-        note = self._coverage_note(rule)
-        if note:
-            subtitle += f"\n{note}"
+        for note in [*_input_notes(rule), self._coverage_note(rule)]:
+            if note:
+                subtitle += f"\n{note}"
         row = Adw.ActionRow(title=esc(_rule_title(rule)), subtitle=esc(subtitle))
         options = _choice_options(rule)
         dropdown = Gtk.DropDown.new_from_strings([label for label, _, _ in options])
         dropdown.set_valign(Gtk.Align.CENTER)
+        dropdown.set_sensitive(bool(rule.perms))
         current = next((i for i, (_, d, name) in enumerate(options)
                         if d == rule.decision and name == (rule.iface if d == policy_draft.IFACE else "")), 0)
         dropdown.set_selected(current)

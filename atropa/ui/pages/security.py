@@ -53,6 +53,14 @@ class SecurityPage(BasePage):
         fw_group.add(self.port_row)
 
         self.rules_group = self.add_group("Active Rules")
+        # Reading the rules needs root: ask only when the user wants them,
+        # never on load (each polkit prompt counts toward faillock).
+        self.rules_row = Adw.ActionRow(title="Rules aren't loaded",
+                                       subtitle="Reading them needs your password")
+        show_btn = Gtk.Button(label="Show Rules", valign=Gtk.Align.CENTER)
+        show_btn.connect("clicked", lambda _b: self._load_rules())
+        self.rules_row.add_suffix(show_btn)
+        self.rules_group.add(self.rules_row)
 
         self.ssh_group = self.add_group("SSH Hardening")
         self.ssh_status_row = Adw.ActionRow(title="Checking SSH status…")
@@ -138,16 +146,35 @@ class SecurityPage(BasePage):
         self.refresh()
 
     def refresh(self) -> None:
-        self.clear_rows(self.rules_group, getattr(self, "_rule_rows", []))
-        self._rule_rows = [self.start_loading(self.rules_group, "Loading firewall rules…")]
         self.run_async(security.firewall_status, self._on_firewall_loaded)
+        if getattr(self, "_rules_shown", False):
+            self._load_rules()  # only after Show Rules: keep what the user asked to see current
         self.run_async(security.ssh_status, self._on_ssh_loaded)
 
-    def _on_firewall_loaded(self, result, error) -> bool:
-        for row in list(getattr(self, "_rule_rows", [])):
-            self.rules_group.remove(row)
-        self._rule_rows = []
+    def _load_rules(self) -> None:
+        self._rules_shown = True
+        self.clear_rows(self.rules_group, getattr(self, "_rule_rows", []))
+        self._rule_rows = [self.start_loading(self.rules_group, "Loading firewall rules…")]
+        self.run_async(security.firewall_rules, self._on_rules_loaded)
 
+    def _on_rules_loaded(self, result, error) -> bool:
+        self.clear_rows(self.rules_group, self._rule_rows)
+        self._rule_rows = []
+        if error or not result.ok:
+            reason = str(error) if error else (result.stderr.strip() or "couldn't read the rules")
+            self.rules_row.set_title("Couldn't read the rules")
+            self.rules_row.set_subtitle(esc(reason))
+            return False
+        lines = [line for line in result.stdout.splitlines() if line.strip()]
+        self.rules_row.set_title(f"{len(lines)} line(s)" if lines else "No rules")
+        self.rules_row.set_subtitle("")
+        for line in lines[:30]:
+            row = Adw.ActionRow(title=esc(line.strip()))
+            self.rules_group.add(row)
+            self._rule_rows.append(row)
+        return False
+
+    def _on_firewall_loaded(self, result, error) -> bool:
         if error:
             self.fw_status_row.set_title("Could not read firewall status")
             self.fw_status_row.set_subtitle(esc(error))
@@ -161,14 +188,10 @@ class SecurityPage(BasePage):
             self.fw_toggle.set_sensitive(False)
         else:
             self.fw_status_row.set_title(f"{status.backend} — {'active' if status.active else 'inactive'}")
+            self.fw_status_row.set_subtitle(esc(status.note))
             self.fw_toggle.set_sensitive(True)
             self.fw_toggle.set_active(status.active)
         self._suppress_signals = False
-
-        for rule in status.rules[:30]:
-            row = Adw.ActionRow(title=esc(rule.strip()))
-            self.rules_group.add(row)
-            self._rule_rows.append(row)
         return False
 
     def _on_ssh_loaded(self, result, error) -> bool:

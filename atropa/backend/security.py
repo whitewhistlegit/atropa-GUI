@@ -19,13 +19,15 @@ from pathlib import Path
 from .privilege import CommandResult, backup_file, run_privileged, run_unprivileged
 
 SSHD_CONFIG = Path("/etc/ssh/sshd_config")
+UFW_CONF = Path("/etc/ufw/ufw.conf")
 
 
 @dataclass
 class FirewallStatus:
     backend: str  # "ufw", "firewalld", "none"
     active: bool
-    rules: list[str] = field(default_factory=list)
+    rules: list[str] = field(default_factory=list)  # only from firewall_rules(), which needs root
+    note: str = ""  # why it isn't active when it looks half on
 
 
 @dataclass
@@ -100,30 +102,61 @@ def firewall_backend() -> str:
     return "none"
 
 
+def _ufw_enabled() -> bool:
+    """ENABLED=yes in ufw.conf: what `ufw enable` writes and `ufw disable` clears. Readable by anyone."""
+    try:
+        text = UFW_CONF.read_text()
+    except OSError:
+        return False
+    values = [line.split("=", 1)[1].strip().strip("\"'") for line in text.splitlines()
+              if line.strip().startswith("ENABLED=")]
+    return bool(values) and values[-1].lower() == "yes"
+
+
+def _unit_active(unit: str) -> bool:
+    return run_unprivileged(["systemctl", "is-active", unit]).stdout.strip() == "active"
+
+
 def firewall_status() -> FirewallStatus:
     """
-    Both `ufw status` and `firewall-cmd --list-all` genuinely require root
-    on a normal install - without it they don't error loudly, they just
-    return limited/empty output, which used to read as "inactive, no
-    rules" even when the firewall was actually on. Confirmed on real
-    hardware: previously used run_unprivileged() here, which silently
-    showed the toggle as off and the rules list as empty regardless of
-    the real state. `systemctl is-active firewalld` is the one read here
-    that genuinely doesn't need root, so it stays unprivileged.
+    Whether the firewall is on, read without root - so no page asks for a
+    password just by opening. Every polkit prompt counts toward faillock,
+    and Cancel counts as a failure: a page that prompts on load can lock
+    every login after a few cancels.
+
+    `ufw status` refuses to run without root, so ufw counts as active when
+    ufw.conf says ENABLED=yes and ufw.service is active (it loaded the rules
+    at boot, or `firewall_enable()` started it). firewalld is active when its
+    service is. The rules themselves need root: see firewall_rules().
+    """
+    backend = firewall_backend()
+    if backend == "ufw":
+        enabled, running = _ufw_enabled(), _unit_active("ufw")
+        note = ""
+        if enabled and not running:
+            note = "ufw is enabled, but ufw.service isn't running - its rules won't be loaded after a reboot"
+        elif running and not enabled:
+            note = "ufw.service is running, but ufw is disabled (ENABLED=no in /etc/ufw/ufw.conf)"
+        return FirewallStatus(backend="ufw", active=enabled and running, note=note)
+    if backend == "firewalld":
+        return FirewallStatus(backend="firewalld", active=_unit_active("firewalld"))
+    return FirewallStatus(backend="none", active=False)
+
+
+def firewall_rules() -> CommandResult:
+    """
+    The firewall's rules. Both `ufw status verbose` and `firewall-cmd
+    --list-all` need root (without it they error or show nothing), so this
+    asks for a password: call it only when the user asks to see the rules.
     """
     backend = firewall_backend()
     if backend == "ufw":
         result = run_privileged(["ufw", "status", "verbose"])
-        active = "Status: active" in result.stdout
-        rules = [l for l in result.stdout.splitlines() if l.strip() and not l.startswith("Status")]
-        return FirewallStatus(backend="ufw", active=active, rules=rules)
+        lines = [line for line in result.stdout.splitlines() if line.strip() and not line.startswith("Status")]
+        return CommandResult(result.returncode, "\n".join(lines), result.stderr)
     if backend == "firewalld":
-        active_result = run_unprivileged(["systemctl", "is-active", "firewalld"])
-        active = active_result.stdout.strip() == "active"
-        rules_result = run_privileged(["firewall-cmd", "--list-all"])
-        rules = rules_result.stdout.strip().splitlines()
-        return FirewallStatus(backend="firewalld", active=active, rules=rules)
-    return FirewallStatus(backend="none", active=False)
+        return run_privileged(["firewall-cmd", "--list-all"])
+    return CommandResult(1, "", "No firewall backend installed")
 
 
 def firewall_enable() -> CommandResult:
@@ -137,7 +170,9 @@ def firewall_enable() -> CommandResult:
         result = run_privileged(["ufw", "--force", "enable"])
         if not result.ok:
             return result
-        return run_privileged(["systemctl", "enable", "ufw"])
+        # --now too: firewall_status() reads ufw.service being active as the
+        # rules being loaded, and starting it reloads rules ufw just loaded.
+        return run_privileged(["systemctl", "enable", "--now", "ufw"])
     if backend == "firewalld":
         return run_privileged(["systemctl", "enable", "--now", "firewalld"])
     raise RuntimeError("No firewall backend installed (install 'ufw' or 'firewalld')")
@@ -149,7 +184,7 @@ def firewall_disable() -> CommandResult:
         result = run_privileged(["ufw", "disable"])
         if not result.ok:
             return result
-        return run_privileged(["systemctl", "disable", "ufw"])
+        return run_privileged(["systemctl", "disable", "--now", "ufw"])
     if backend == "firewalld":
         return run_privileged(["systemctl", "disable", "--now", "firewalld"])
     raise RuntimeError("No firewall backend installed")

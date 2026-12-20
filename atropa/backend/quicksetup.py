@@ -393,7 +393,11 @@ def _service_line(status: hardening.ServiceHardeningStatus) -> str:
 
 def _firewall_line() -> str:
     fw = security.firewall_status()
-    return "Active" if fw.active else ("Installed, inactive" if fw.backend != "none" else "Not installed")
+    if fw.active:
+        return "Active"
+    if fw.backend == "none":
+        return "Not installed"
+    return f"Installed, inactive ({fw.note})" if fw.note else "Installed, inactive"
 
 
 def _sysctl_line() -> str:
