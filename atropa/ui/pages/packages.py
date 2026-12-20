@@ -7,9 +7,9 @@ import gi
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 
-from gi.repository import Adw, Gtk  # noqa: E402
+from gi.repository import Adw, Gdk, Gtk  # noqa: E402
 
-from atropa.backend import news as news_backend, pacman, system_health
+from atropa.backend import news as news_backend, pacman, self_update, system_health
 from atropa.ui.pages import BasePage, esc
 
 
@@ -41,6 +41,26 @@ class PackagesPage(BasePage):
         clean_btn.connect("clicked", self._on_clean_clicked)
         clean_row.add_suffix(clean_btn)
         actions_group.add(clean_row)
+
+        # --- Atropa itself -----------------------------------------------------------
+        # Checks and builds as the user; installing is left to the user's own
+        # `sudo pacman -U`, since the helper won't install package files pacman
+        # didn't download (that's arbitrary root code). Network only on click.
+        atropa_group = self.add_group("Atropa", "Update Atropa itself")
+        from atropa import __version__
+
+        self.self_update_row = Adw.ActionRow(title=f"Atropa {__version__}", subtitle="Not checked")
+        self._self_check_btn = Gtk.Button(label="Check", valign=Gtk.Align.CENTER)
+        self._self_check_btn.connect("clicked", lambda _b: self._check_self_update())
+        self._self_build_btn = Gtk.Button(label="Build Update", valign=Gtk.Align.CENTER, visible=False,
+                                          css_classes=["suggested-action"],
+                                          tooltip_text="Builds the new version with makepkg as you - "
+                                                       "you install it with one sudo command")
+        self._self_build_btn.connect("clicked", lambda _b: self._build_self_update())
+        self.self_update_row.add_suffix(self._self_check_btn)
+        self.self_update_row.add_suffix(self._self_build_btn)
+        atropa_group.add(self.self_update_row)
+        self._self_update: self_update.UpdateInfo | None = None
 
         # --- Arch news before an upgrade --------------------------------------------
         # Only fetched when the user asks: the Packages page already reads the
@@ -135,6 +155,57 @@ class PackagesPage(BasePage):
         self.refresh()
 
     # -- data loading -----------------------------------------------------------
+
+    def _check_self_update(self) -> None:
+        self.self_update_row.set_subtitle("Checking…")
+        self._self_build_btn.set_visible(False)
+        self.run_async(self_update.check, self._on_self_update_checked)
+
+    def _on_self_update_checked(self, result, error) -> bool:
+        if error:
+            self.self_update_row.set_subtitle(esc(f"Couldn't check: {error}"))
+            return False
+        self._self_update = result
+        package = result.package or "source checkout"
+        self.self_update_row.set_title(esc(f"Atropa {result.installed} ({package})"))
+        self.self_update_row.set_subtitle(esc(result.detail))
+        self._self_build_btn.set_visible(result.available and bool(result.package))
+        return False
+
+    def _build_self_update(self) -> None:
+        info = self._self_update
+        if info is None or not info.package:
+            return
+        self.run_streaming_operation(
+            f"Building {info.package}",
+            lambda on_line: self_update.build(info.package, on_line),
+            self._on_self_update_built,
+        )
+
+    def _on_self_update_built(self, result, error) -> bool:
+        if error or not result.ok:
+            self.notify(f"Build failed: {error or result.error}", is_error=True)
+            return False
+        command = result.command
+        body = ("Built. Installing it needs root, which Atropa leaves to you - run this in a terminal, "
+                "then restart Atropa:")
+        dialog = Adw.AlertDialog(heading="Update built", body=body)
+        dialog.set_body_use_markup(False)
+        label = Gtk.Label(label=command, selectable=True, wrap=True, xalign=0, css_classes=["monospace"])
+        dialog.set_extra_child(label)
+        dialog.add_response("close", "Close")
+        dialog.add_response("copy", "Copy Command")
+        dialog.set_response_appearance("copy", Adw.ResponseAppearance.SUGGESTED)
+        dialog.set_close_response("close")
+
+        def on_response(_dlg, response: str) -> None:
+            if response == "copy":
+                Gdk.Display.get_default().get_clipboard().set(command)
+                self.notify("Copied")
+
+        dialog.connect("response", on_response)
+        dialog.present(self.get_root())
+        return False
 
     def refresh(self) -> None:
         self._load_updates()
