@@ -153,14 +153,15 @@ class PolicyChecker:
     def _state(self, name: str) -> bool:
         return self._runtime.get(name, self._defaults.get(name, False))
 
-    def check(self, source: str, target: str, tclass: str, perms: list[str]) -> PolicyVerdict:
+    def check(self, source: str, target: str, tclass: str, perms: list[str], ruletype: str = "allow") -> PolicyVerdict:
+        """`ruletype="dontaudit"` asks whether the policy silences the denial on purpose instead."""
         wanted = set(perms)
         if not wanted:
             return PolicyVerdict("none", [])
         try:
             rules = list(
                 self._setools.TERuleQuery(
-                    self._policy, ruletype=["allow"], source=source, target=target, tclass=[tclass], perms=wanted
+                    self._policy, ruletype=[ruletype], source=source, target=target, tclass=[tclass], perms=wanted
                 ).results()
             )
         except Exception:  # noqa: BLE001 - an unknown type or class: the policy can't answer

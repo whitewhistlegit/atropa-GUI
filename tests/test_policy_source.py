@@ -169,3 +169,13 @@ def test_a_parsed_source_is_cached_until_a_file_changes(tmp_path, monkeypatch):
     os.utime(files_if, ns=(1, 1))
     policy_source.load(source)
     assert len(calls) == 1
+
+
+def test_types_map_to_the_te_that_declares_them_templates_included(tmp_path):
+    tree = make_tree(tmp_path / "tree")
+    (tree / "policy/modules/services").mkdir(parents=True)
+    (tree / "policy/modules/services/ssh.te").write_text("policy_module(ssh, 1.0)\nssh_server_template(sshd)\n")
+    kb = policy_source.load(policy_source.find_source([str(tree)], running="atropa-refpolicy", share_dir=tmp_path),
+                            use_cache=False)
+    assert kb.type_files["etc_t"].endswith("kernel/files.te")
+    assert kb.type_files["sshd_t"].endswith("services/ssh.te")

@@ -3,7 +3,7 @@ import os
 import pytest
 
 from atropa.backend import policy_draft, policy_source
-from tests.test_policy_source import make_tree
+from tests.test_policy_source import FILES_TE as FILES_TE_TEXT, make_tree
 
 
 def avc(perms, tcontext="etc_t", tclass="file", scontext="sshd_t", comm="sshd", extra=""):
@@ -148,7 +148,9 @@ def test_coverage_is_checked_once_and_the_policy_source_skips_what_it_allows():
 
     calls = []
 
-    def check(src, tgt, cls, perms):
+    def check(src, tgt, cls, perms, ruletype="allow"):
+        if ruletype != "allow":
+            return SimpleNamespace(status="none", booleans=[])
         calls.append((src, tgt, cls))
         status = {"proc_t": "allowed", "etc_t": "boolean"}.get(tgt, "none")
         return SimpleNamespace(status=status, booleans=["ssh_sysadm_login"] if status == "boolean" else [])
@@ -234,3 +236,88 @@ def test_gen_te_refuses_a_rule_with_a_name_m4_could_run():
                               decision=policy_draft.IFACE, iface="x')esyscmd(id")
     te = policy_draft.gen_te("atropa_dev_sshd", [bad, iface])
     assert "esyscmd" not in te and "allow" not in te
+
+
+# -- safeguards: off booleans, dontaudit, which policy, lint, tree patch ----
+
+def _checker(verdicts):
+    """verdicts: {(target, ruletype): status}; booleans name the gate."""
+    from types import SimpleNamespace
+
+    def check(src, tgt, cls, perms, ruletype="allow"):
+        status = verdicts.get((tgt, ruletype), "none")
+        return SimpleNamespace(status=status, booleans=["some_bool"] if status == "boolean" else [])
+    return SimpleNamespace(check=check)
+
+
+def test_rules_behind_an_off_boolean_or_dontaudit_default_to_skip():
+    rules = [policy_draft.Rule("a_t", "b_t", "file", frozenset({"read"})),
+             policy_draft.Rule("a_t", "c_t", "file", frozenset({"read"})),
+             policy_draft.Rule("a_t", "d_t", "file", frozenset({"read"})),
+             policy_draft.Rule("a_t", "e_t", "file", frozenset({"read"}), decision=policy_draft.DONTAUDIT),
+             policy_draft.Rule("a_t", "f_t", "file", frozenset({"read"}), declared=True)]
+    policy_draft.check_coverage(rules, _checker({("b_t", "allow"): "boolean", ("c_t", "dontaudit"): "allowed",
+                                                 ("e_t", "allow"): "boolean", ("f_t", "allow"): "boolean"}))
+    b, c, d, e, f = rules
+    assert (b.coverage, b.decision, b.auto_skipped) == ("boolean:some_bool", policy_draft.SKIP, True)
+    assert (c.coverage, c.decision, c.auto_skipped) == ("dontaudit", policy_draft.SKIP, True)
+    assert (d.coverage, d.decision) == ("", policy_draft.ALLOW)
+    assert e.decision == policy_draft.DONTAUDIT  # the user's choice stands
+    assert f.decision == policy_draft.ALLOW  # a picked path is meant to be allowed
+
+
+def test_coverage_source_names_the_build_and_flags_a_stale_one(kb, fake_run):
+    import os
+    import pathlib
+
+    root = pathlib.Path(kb.source.root)
+    (root / "policy.35").write_bytes(b"x")
+    os.utime(root / "policy.35", (1000, 1000))
+    fake_run.set_response(["git", "-C", str(root), "rev-parse", "--short"], stdout="abc1234\n")
+    fake_run.set_response(["git", "-C", str(root), "rev-parse", "--abbrev-ref"], stdout="master\n")
+    fake_run.set_response(["git", "-C", str(root), "status"], stdout=" M policy/modules/x.te\n")
+    fake_run.set_response(["git", "-C", str(root), "log"], stdout="2000\n")
+    cov = policy_draft.coverage_source(kb.source)
+    assert (cov.commit, cov.branch, cov.dirty, cov.stale) == ("abc1234", "master", True, True)
+    assert "policy.35" in cov.describe() and "master@abc1234 with uncommitted changes" in cov.describe()
+
+
+def test_last_policy_load_is_the_boot_on_a_store_managed_system():
+    loaded, how = policy_draft.last_policy_load(store_managed=True)
+    assert loaded > 0 and "boot" in how
+    loaded, how = policy_draft.last_policy_load(selinux_type="no-such-policy")
+    assert "boot" in how
+
+
+def test_lint_text_expands_interface_calls_into_what_they_grant(kb):
+    rules = [policy_draft.Rule("sshd_t", "etc_t", "file", frozenset({"read"}), decision=policy_draft.IFACE,
+                               iface="files_read_etc_files"),
+             policy_draft.Rule("sshd_t", "x_t", "file", frozenset({"write"}), decision=policy_draft.SKIP)]
+    text = policy_draft.lint_text(rules, kb)
+    assert "allow sshd_t etc_t:file" in text and "files_read_etc_files" not in text and "x_t" not in text
+
+
+def test_tree_patch_appends_to_the_module_that_declares_the_domain(kb, tmp_path):
+    import pathlib
+
+    root = pathlib.Path(kb.source.root)
+    te = root / "policy/modules/kernel/files.te"
+    rules = [policy_draft.Rule("etc_t", "proc_t", "dir", frozenset({"search"})),
+             policy_draft.Rule("etc_t", "self", "file", frozenset({"read"})),
+             policy_draft.Rule("etc_t", "z_t", "file", frozenset({"read"}), decision=policy_draft.SKIP)]
+    rel, patch = policy_draft.tree_patch("etc_t", rules, kb)
+    assert rel == "policy/modules/kernel/files.te"
+    assert patch.startswith("--- a/policy/modules/kernel/files.te\n+++ b/policy/modules/kernel/files.te")
+    added = [line[1:] for line in patch.splitlines() if line.startswith("+") and not line.startswith("+++")]
+    assert "\ttype proc_t;" in added  # foreign types are required, the file's own aren't
+    assert "allow etc_t proc_t:dir search;" in added and "allow etc_t self:file read;" in added
+    assert not any("z_t" in line for line in added)
+    assert te.read_text() == FILES_TE_TEXT
+
+
+def test_tree_patch_needs_a_declared_domain_and_something_to_add(kb):
+    with pytest.raises(ValueError, match="doesn't declare"):
+        policy_draft.tree_patch("nope_t", [policy_draft.Rule("nope_t", "etc_t", "file", frozenset({"read"}))], kb)
+    with pytest.raises(ValueError, match="No rules"):
+        policy_draft.tree_patch("etc_t", [policy_draft.Rule("etc_t", "x_t", "file", frozenset({"read"}),
+                                                           decision=policy_draft.SKIP)], kb)
