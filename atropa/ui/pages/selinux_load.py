@@ -106,7 +106,8 @@ class SelinuxLoadPage(BasePage):
         self.run_async(lambda: selinux.approved_module_files(self._loaded), self._on_approved_loaded)
         self.clear_rows(self.pending_group, self._pending_rows)
         self._pending_rows = [self.start_loading(self.pending_group, "Loading…")]
-        self.run_async(selinux.list_pending_modules, self._on_pending_loaded)
+        loaded = self._loaded
+        self.run_async(lambda: selinux.list_pending_modules(loaded), self._on_pending_loaded)
         if self._loaded is not None:
             self._check_loaded()  # checked once already: keep it current after a change
 
@@ -244,8 +245,9 @@ class SelinuxLoadPage(BasePage):
             self.loaded_expander.set_subtitle(esc(f"Couldn't list them: {error}"))
             return False
         self._loaded = set(result)
-        loaded = self._loaded  # now the installed list can say which are active
+        loaded = self._loaded  # now the installed and pending lists can say which are loaded
         self.run_async(lambda: selinux.approved_module_files(loaded), self._on_approved_loaded)
+        self.run_async(lambda: selinux.list_pending_modules(loaded), self._on_pending_loaded)
         self.loaded_expander.set_subtitle(f"{len(result)} module(s)")
         for name in result:
             row = Adw.ActionRow(title=esc(name))

@@ -513,18 +513,6 @@ def test_remove_semodule_runs_privileged(fake_run, fake_which):
     assert fake_run.last_call() == ["pkexec", "semodule", "-r", "mymod"]
 
 
-def test_list_pending_modules_excludes_loaded(fake_run, fake_which, module_dirs):
-    modules_dir, _ = module_dirs
-    modules_dir.mkdir(parents=True)
-    (modules_dir / "loaded_mod.pp").write_text("")
-    (modules_dir / "draft_mod.pp").write_text("")
-    fake_which.add("semodule")
-    fake_run.set_response(["pkexec", "semodule", "-l"], stdout="loaded_mod\n")
-
-    pending = selinux.list_pending_modules()
-    assert pending == [("draft_mod", str(modules_dir / "draft_mod.pp"))]
-
-
 def test_list_pending_modules_empty_when_dir_missing(module_dirs):
     assert selinux.list_pending_modules() == []
 
@@ -1475,4 +1463,23 @@ def test_approved_module_files_never_ask_for_root(fake_run, fake_which, module_d
     (approved_dir / "mymod.pp").write_bytes(b"x")
     assert selinux.approved_module_files() == [{"name": "mymod", "path": str(approved_dir / "mymod.pp"), "active": None}]
     assert selinux.approved_module_files({"mymod"})[0]["active"] is True
+    assert not any(call[0] in ("pkexec", "sudo") for call in fake_run.calls)
+
+
+def test_list_semodules_raises_when_semodule_fails(fake_run, fake_which):
+    """A cancelled prompt isn't "nothing loaded": that offered to reinstall every module."""
+    fake_which.add("semodule")
+    fake_run.set_response(["pkexec", "semodule", "-l"], returncode=126, stderr="Not authorized")
+    with pytest.raises(RuntimeError, match="Not authorized"):
+        selinux.list_semodules()
+
+
+def test_pending_modules_are_listed_without_root(fake_run, fake_which, module_dirs):
+    modules_dir, _approved = module_dirs
+    modules_dir.mkdir(parents=True, exist_ok=True)
+    (modules_dir / "a.pp").write_bytes(b"x")
+    (modules_dir / "b.pp").write_bytes(b"x")
+    fake_which.add("semodule")
+    assert [name for name, _ in selinux.list_pending_modules()] == ["a", "b"]
+    assert [name for name, _ in selinux.list_pending_modules({"a"})] == ["b"]
     assert not any(call[0] in ("pkexec", "sudo") for call in fake_run.calls)
