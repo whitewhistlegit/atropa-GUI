@@ -354,6 +354,14 @@ class BasePage(Gtk.Box):
             start()
         return True
 
+    def inform(self, heading: str, body: str) -> None:
+        """A plain message with one OK button, as plain text (no markup)."""
+        dialog = Adw.AlertDialog(heading=heading, body=body)
+        dialog.set_heading_use_markup(False)
+        dialog.set_body_use_markup(False)
+        dialog.add_response("ok", "OK")
+        dialog.present(self.get_root())
+
     def confirm(
         self,
         heading: str,

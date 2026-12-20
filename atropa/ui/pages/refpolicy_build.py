@@ -16,7 +16,7 @@ gi.require_version("Adw", "1")
 
 from gi.repository import Adw, Gio, Gtk  # noqa: E402
 
-from atropa.backend import refpolicy_build
+from atropa.backend import refpolicy_build, selinux
 from atropa.ui.pages import BasePage, esc
 
 
@@ -163,6 +163,9 @@ class RefpolicyBuildPage(BasePage):
 
     def _on_install_clicked(self) -> None:
         if not self._source_dir:
+            return
+        if selinux.store_marker() is not None:
+            self.inform(selinux.STORE_MANAGED_HEADING, selinux.store_managed_reason("'make install load'"))
             return
         source_dir = self._source_dir
         self.confirm(

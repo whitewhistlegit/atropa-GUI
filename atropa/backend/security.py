@@ -26,7 +26,6 @@ UFW_CONF = Path("/etc/ufw/ufw.conf")
 class FirewallStatus:
     backend: str  # "ufw", "firewalld", "none"
     active: bool
-    rules: list[str] = field(default_factory=list)  # only from firewall_rules(), which needs root
     note: str = ""  # why it isn't active when it looks half on
 
 
@@ -143,20 +142,39 @@ def firewall_status() -> FirewallStatus:
     return FirewallStatus(backend="none", active=False)
 
 
-def firewall_rules() -> CommandResult:
+@dataclass
+class FirewallRules:
+    ok: bool
+    lines: list[str] = field(default_factory=list)
+    loaded: bool | None = None  # what the firewall itself says, as root; None if it couldn't say
+    error: str = ""
+
+
+def firewall_rules() -> FirewallRules:
     """
-    The firewall's rules. Both `ufw status verbose` and `firewall-cmd
-    --list-all` need root (without it they error or show nothing), so this
-    asks for a password: call it only when the user asks to see the rules.
+    The firewall's rules, and whether it's really loaded - the check
+    firewall_status() can't make without root. `ufw status verbose` and
+    `firewall-cmd --list-all` need root, so this asks for a password: call
+    it only when the user asks (Show Rules, or applying the firewall).
     """
     backend = firewall_backend()
     if backend == "ufw":
         result = run_privileged(["ufw", "status", "verbose"])
-        lines = [line for line in result.stdout.splitlines() if line.strip() and not line.startswith("Status")]
-        return CommandResult(result.returncode, "\n".join(lines), result.stderr)
+        if not result.ok:
+            return FirewallRules(False, error=result.stderr.strip() or "ufw status failed")
+        out = result.stdout.splitlines()
+        loaded = True if "Status: active" in out else (False if "Status: inactive" in out else None)
+        return FirewallRules(True, [ln for ln in out if ln.strip() and not ln.startswith("Status")], loaded)
     if backend == "firewalld":
-        return run_privileged(["firewall-cmd", "--list-all"])
-    return CommandResult(1, "", "No firewall backend installed")
+        # --list-all needs the daemon: "FirewallD is not running" is the
+        # answer to "is it loaded?" (and the helper allows only this read).
+        rules = run_privileged(["firewall-cmd", "--list-all"])
+        if not rules.ok:
+            if "not running" in (rules.stdout + rules.stderr):
+                return FirewallRules(True, [], loaded=False)
+            return FirewallRules(False, error=rules.stderr.strip() or "firewall-cmd failed")
+        return FirewallRules(True, [ln for ln in rules.stdout.splitlines() if ln.strip()], loaded=True)
+    return FirewallRules(False, error="No firewall backend installed")
 
 
 def firewall_enable() -> CommandResult:
