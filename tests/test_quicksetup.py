@@ -180,6 +180,19 @@ def test_apply_firewall_skips_when_already_active(fake_run, fake_which):
     assert fake_run.call_containing("enable") is None
 
 
+def test_apply_firewall_enables_when_configured_on_but_not_loaded(fake_run, fake_which):
+    """ufw.conf and ufw.service say on, but ufw itself (asked as root) says
+    inactive - e.g. something flushed its rules. Applying must not stop at
+    "already active"."""
+    fake_which.add("ufw")
+    set_ufw(fake_run, True)
+    fake_run.set_response(["pkexec", "ufw", "status", "verbose"], stdout="Status: inactive\n")
+    fake_run.set_response(["systemctl", "is-active", "sshd"], stdout="inactive\n")
+
+    quicksetup._apply_firewall(lambda _l: None)
+    assert ["pkexec", "ufw", "--force", "enable"] in fake_run.calls
+
+
 def test_apply_firewall_stops_if_install_fails(fake_run, fake_which):
     fake_run.set_response(["pkexec", "pacman", "-S", "--needed", "--noconfirm", "ufw"], returncode=1, stderr="no network")
     result = quicksetup._apply_firewall(lambda _l: None)

@@ -78,15 +78,29 @@ def test_firewall_rules_ufw_asks_for_root(fake_run, fake_which):
         stdout="Status: active\nLogging: on (low)\n22/tcp ALLOW IN Anywhere\n",
     )
     result = security.firewall_rules()
-    assert result.ok
-    assert "22/tcp ALLOW IN Anywhere" in result.stdout.splitlines()
-    assert "Status" not in result.stdout
+    assert (result.ok, result.loaded) == (True, True)
+    assert "22/tcp ALLOW IN Anywhere" in result.lines
+    assert not any(line.startswith("Status") for line in result.lines)
+
+
+def test_firewall_rules_say_when_ufw_is_configured_on_but_not_loaded(fake_run, fake_which):
+    fake_which.add("ufw")
+    fake_run.set_response(["pkexec", "ufw", "status", "verbose"], stdout="Status: inactive\n")
+    assert security.firewall_rules().loaded is False
 
 
 def test_firewall_rules_firewalld(fake_run, fake_which):
     fake_which.add("firewall-cmd")
     fake_run.set_response(["pkexec", "firewall-cmd", "--list-all"], stdout="public\n  services: ssh\n")
-    assert "services: ssh" in security.firewall_rules().stdout
+    result = security.firewall_rules()
+    assert "  services: ssh" in result.lines and result.loaded is True
+
+
+def test_firewall_rules_firewalld_not_running_is_not_loaded(fake_run, fake_which):
+    fake_which.add("firewall-cmd")
+    fake_run.set_response(["pkexec", "firewall-cmd", "--list-all"], returncode=252, stderr="FirewallD is not running\n")
+    result = security.firewall_rules()
+    assert (result.ok, result.loaded) == (True, False)
 
 
 def test_opening_quick_setup_or_the_audit_never_asks_for_a_password(fake_run, fake_which, ufw_conf):

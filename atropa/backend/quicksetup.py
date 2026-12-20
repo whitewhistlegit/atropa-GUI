@@ -162,8 +162,10 @@ def _apply_firewall(on_line: Callable[[str], None]) -> CommandResult:
             on_line(f"Failed to install ufw: {result.stderr.strip()}")
             return result
 
-    status = security.firewall_status()
-    if status.active:
+    # firewall_status() reads config and unit state without root: a hint,
+    # not proof the rules are loaded. Applying runs as root anyway, so ask
+    # the firewall itself before calling it done.
+    if security.firewall_status().active and security.firewall_rules().loaded:
         on_line("Firewall already active - nothing to do.")
         return CommandResult(0, "already active", "")
 
