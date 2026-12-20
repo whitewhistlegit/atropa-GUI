@@ -649,11 +649,20 @@ def list_approved_modules() -> list[dict]:
     list, so switching stores makes every previously-installed module
     show up as inactive here even though nothing was actually removed).
     """
+    return approved_module_files(set(list_semodules()))
+
+
+def approved_module_files(loaded: set[str] | None = None) -> list[dict]:
+    """
+    The approved/ modules, without root: "active" is None (not checked)
+    unless `loaded` - semodule -l's names, which need root - is given. The
+    Modules page lists these on open and checks what's loaded only when
+    asked: every polkit prompt counts toward faillock.
+    """
     if not APPROVED_MODULES_DIR.exists():
         return []
-    loaded = set(list_semodules())
     return [
-        {"name": pp.stem, "path": str(pp), "active": pp.stem in loaded}
+        {"name": pp.stem, "path": str(pp), "active": None if loaded is None else pp.stem in loaded}
         for pp in sorted(APPROVED_MODULES_DIR.glob("*.pp"))
     ]
 

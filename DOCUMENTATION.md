@@ -9,7 +9,7 @@ design specs, kept for the reasoning behind decisions - is in
 code, this file is.
 
 Size: **about 27,000 lines of Python - 45 backend modules, 34 pages plus
-the plugin page, and the root helper - and a 1,695-test pytest suite
+the plugin page, and the root helper - and a 1,698-test pytest suite
 (about 15,400 lines).**
 
 **Contents:** 1. Architecture · 2. Module reference (2a Core, 2b Security,
@@ -657,7 +657,11 @@ no page asks for a password just by opening: every polkit prompt counts
 toward faillock, Cancel counts as a failure, and a few cancelled prompts
 lock every login. ufw is active when `/etc/ufw/ufw.conf` says `ENABLED=yes`
 and `ufw.service` is active (`ufw status` refuses to run without root);
-either half alone is reported in `.note`. firewalld is active when its
+either half alone is reported in `.note`. `ENABLED=yes` with ufw.service
+not running is `.unconfirmed`, not inactive: `ufw enable` loads the rules
+without starting the unit, so only root can tell, and Show Rules then sets
+the status either way (the note says "won't be loaded after a reboot" only
+when the unit isn't enabled either). firewalld is active when its
 service is. `firewall_rules()` reads the rules - `ufw status verbose` /
 `firewall-cmd --list-all`, which need root - and also says whether the
 firewall itself reports its rules loaded, the one thing the unprivileged
@@ -1691,7 +1695,7 @@ Pages that need fresh data have their own Refresh/Re-scan button.
 
 ## 4. Testing
 
-**The suite**: `tests/`, 1,695 tests in 56 files - one `test_<module>.py`
+**The suite**: `tests/`, 1,698 tests in 56 files - one `test_<module>.py`
 per backend module plus the helper (`test_helper.py`,
 `test_helper_backups.py`, `test_helper_shapes.py`), `test_resources.py`,
 `test_stock_configs.py`, `test_te_lint.py` and the GTK smoke test - run with

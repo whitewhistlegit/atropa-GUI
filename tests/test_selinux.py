@@ -1467,3 +1467,12 @@ def test_the_marker_is_looked_for_under_home_config_and_xdg(monkeypatch, tmp_pat
     ]
     monkeypatch.setenv("XDG_CONFIG_HOME", "relative/ignored")
     assert conftest._REAL_STORE_MARKER_CANDIDATES() == [home / ".config/atropa/store-synced"]
+
+
+def test_approved_module_files_never_ask_for_root(fake_run, fake_which, module_dirs):
+    _modules_dir, approved_dir = module_dirs
+    approved_dir.mkdir(parents=True, exist_ok=True)
+    (approved_dir / "mymod.pp").write_bytes(b"x")
+    assert selinux.approved_module_files() == [{"name": "mymod", "path": str(approved_dir / "mymod.pp"), "active": None}]
+    assert selinux.approved_module_files({"mymod"})[0]["active"] is True
+    assert not any(call[0] in ("pkexec", "sudo") for call in fake_run.calls)

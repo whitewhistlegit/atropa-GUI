@@ -680,6 +680,8 @@ def run_audit() -> list[AuditCheck]:
             checks.append(AuditCheck("Firewall", "warn", "No firewall installed (ufw or firewalld)"))
         elif fw.active:
             checks.append(AuditCheck("Firewall", "pass", f"{fw.backend} is active"))
+        elif fw.unconfirmed:
+            checks.append(AuditCheck("Firewall", "warn", f"{fw.backend} is enabled but not confirmed: {fw.note}"))
         else:
             checks.append(AuditCheck("Firewall", "fail", f"{fw.backend} installed but not active"))
     except Exception as exc:  # noqa: BLE001

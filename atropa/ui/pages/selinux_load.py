@@ -84,9 +84,17 @@ class SelinuxLoadPage(BasePage):
         write_group.add(import_row)
 
         self.loaded_group = self.add_group("Loaded in the policy")
-        self.loaded_expander = Adw.ExpanderRow(title="Loaded modules", subtitle="Loading…")
+        # Listing them needs root (semodule -l): ask only on click, never on
+        # open - each polkit prompt counts toward faillock, Cancel included.
+        self.loaded_expander = Adw.ExpanderRow(title="Loaded modules",
+                                               subtitle="Not checked - listing them needs your password")
+        check_btn = Gtk.Button(label="Check", valign=Gtk.Align.CENTER,
+                               tooltip_text="List the policy's modules and which installed ones are active")
+        check_btn.connect("clicked", lambda _b: self._check_loaded())
+        self.loaded_expander.add_suffix(check_btn)
         self.loaded_group.add(self.loaded_expander)
         self._loaded_rows: list = []
+        self._loaded: set[str] | None = None  # semodule -l's names, once checked
         self._installed_rows: list = []
         self._pending_rows: list = []
 
@@ -95,10 +103,15 @@ class SelinuxLoadPage(BasePage):
     def refresh(self) -> None:
         self.clear_rows(self.installed_group, self._installed_rows)
         self._installed_rows = [self.start_loading(self.installed_group, "Loading…")]
-        self.run_async(selinux.list_approved_modules, self._on_approved_loaded)
+        self.run_async(lambda: selinux.approved_module_files(self._loaded), self._on_approved_loaded)
         self.clear_rows(self.pending_group, self._pending_rows)
         self._pending_rows = [self.start_loading(self.pending_group, "Loading…")]
         self.run_async(selinux.list_pending_modules, self._on_pending_loaded)
+        if self._loaded is not None:
+            self._check_loaded()  # checked once already: keep it current after a change
+
+    def _check_loaded(self) -> None:
+        self.loaded_expander.set_subtitle("Checking…")
         self.run_async(selinux.list_semodules, self._on_modules_loaded)
 
     # -- the module view -------------------------------------------------------
@@ -139,10 +152,10 @@ class SelinuxLoadPage(BasePage):
             self._add(self.installed_group, self._installed_rows, Adw.ActionRow(title="Nothing installed yet"))
             self.reinstall_all_btn.set_visible(False)
             return False
-        self.reinstall_all_btn.set_visible(any(not entry["active"] for entry in result))
+        self.reinstall_all_btn.set_visible(any(entry["active"] is False for entry in result))
         for entry in result:
             _text, category, findings = _module_findings(selinux.APPROVED_MODULES_DIR, entry["name"])
-            state = "Active" if entry["active"] else "Inactive"
+            state = {True: "Active", False: "Inactive", None: "Not checked"}[entry["active"]]
             row = Adw.ActionRow(title=esc(entry["name"]), subtitle=esc(
                 f"{state} · {selinux_lint.badge(findings)} · {te_lint.CATEGORIES.get(category, '')}"))
             open_btn = Gtk.Button(label="Open", valign=Gtk.Align.CENTER, css_classes=["flat"])
@@ -152,7 +165,7 @@ class SelinuxLoadPage(BasePage):
                 remove = Gtk.Button(label="Remove", valign=Gtk.Align.CENTER)
                 remove.connect("clicked", self._on_remove_module, entry["name"])
                 row.add_suffix(remove)
-            else:
+            elif entry["active"] is False:
                 reinstall = Gtk.Button(label="Reinstall", valign=Gtk.Align.CENTER)
                 reinstall.connect("clicked", self._on_install_pp, entry["name"], entry["path"], findings)
                 row.add_suffix(reinstall)
@@ -230,6 +243,9 @@ class SelinuxLoadPage(BasePage):
         if error:
             self.loaded_expander.set_subtitle(esc(f"Couldn't list them: {error}"))
             return False
+        self._loaded = set(result)
+        loaded = self._loaded  # now the installed list can say which are active
+        self.run_async(lambda: selinux.approved_module_files(loaded), self._on_approved_loaded)
         self.loaded_expander.set_subtitle(f"{len(result)} module(s)")
         for name in result:
             row = Adw.ActionRow(title=esc(name))

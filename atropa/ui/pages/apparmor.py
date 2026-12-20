@@ -42,10 +42,24 @@ class ApparmorPage(BasePage):
         self.refresh()
 
     def refresh(self) -> None:
+        # aa-status needs root: list profiles only once asked, never on open -
+        # each polkit prompt counts toward faillock, Cancel included.
+        if getattr(self, "_profiles_shown", False):
+            self._load_profiles()
+        elif not getattr(self, "_profile_rows", None):
+            row = Adw.ActionRow(title="Profiles aren't loaded", subtitle="Reading them needs your password")
+            show_btn = Gtk.Button(label="Show Profiles", valign=Gtk.Align.CENTER)
+            show_btn.connect("clicked", lambda _b: self._load_profiles())
+            row.add_suffix(show_btn)
+            self.profiles_group.add(row)
+            self._profile_rows = [row]
+        self._load_denials()
+
+    def _load_profiles(self) -> None:
+        self._profiles_shown = True
         self.clear_rows(self.profiles_group, getattr(self, "_profile_rows", []))
         self._profile_rows = [self.start_loading(self.profiles_group, "Loading profiles…")]
         self.run_async(apparmor.list_profiles, self._on_profiles_loaded)
-        self._load_denials()
 
     def _load_denials(self, from_audit_log: bool = False) -> None:
         self.clear_rows(self.denials_group, getattr(self, "_denial_rows", []))

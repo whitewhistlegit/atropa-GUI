@@ -399,6 +399,8 @@ def _firewall_line() -> str:
         return "Active"
     if fw.backend == "none":
         return "Not installed"
+    if fw.unconfirmed:
+        return f"Enabled, not confirmed ({fw.note})"
     return f"Installed, inactive ({fw.note})" if fw.note else "Installed, inactive"
 
 
@@ -469,6 +471,8 @@ def desktop_baseline() -> DesktopBaseline:
             checks.append(BaselineCheck(
                 "Firewall", "pass", f"{firewall.backend} is active, blocking unsolicited incoming connections.",
             ))
+        elif firewall.unconfirmed:
+            checks.append(BaselineCheck("Firewall", "warn", f"{firewall.note[:1].upper()}{firewall.note[1:]}."))
         else:
             checks.append(BaselineCheck(
                 "Firewall", "warn", f"{firewall.backend} is installed but inactive.",

@@ -27,6 +27,11 @@ class FirewallStatus:
     backend: str  # "ufw", "firewalld", "none"
     active: bool
     note: str = ""  # why it isn't active when it looks half on
+    # ufw only: ENABLED=yes but ufw.service isn't running. `ufw enable` loads
+    # the rules without starting the unit, so they may well be up - only
+    # root can tell (firewall_rules().loaded). `active` stays False.
+    unconfirmed: bool = False
+    starts_at_boot: bool | None = None  # ufw.service enabled; None when not looked at
 
 
 @dataclass
@@ -116,6 +121,10 @@ def _unit_active(unit: str) -> bool:
     return run_unprivileged(["systemctl", "is-active", unit]).stdout.strip() == "active"
 
 
+def _unit_enabled(unit: str) -> bool:
+    return run_unprivileged(["systemctl", "is-enabled", unit]).stdout.strip() == "enabled"
+
+
 def firewall_status() -> FirewallStatus:
     """
     Whether the firewall is on, read without root - so no page asks for a
@@ -131,12 +140,16 @@ def firewall_status() -> FirewallStatus:
     backend = firewall_backend()
     if backend == "ufw":
         enabled, running = _ufw_enabled(), _unit_active("ufw")
+        at_boot = _unit_enabled("ufw")
         note = ""
         if enabled and not running:
-            note = "ufw is enabled, but ufw.service isn't running - its rules won't be loaded after a reboot"
+            note = "ufw is enabled but ufw.service isn't running, so whether its rules are loaded needs root to check"
+            if not at_boot:
+                note += "; ufw.service isn't enabled either, so they won't be loaded after a reboot"
         elif running and not enabled:
             note = "ufw.service is running, but ufw is disabled (ENABLED=no in /etc/ufw/ufw.conf)"
-        return FirewallStatus(backend="ufw", active=enabled and running, note=note)
+        return FirewallStatus(backend="ufw", active=enabled and running, note=note,
+                              unconfirmed=enabled and not running, starts_at_boot=at_boot)
     if backend == "firewalld":
         return FirewallStatus(backend="firewalld", active=_unit_active("firewalld"))
     return FirewallStatus(backend="none", active=False)
