@@ -9,7 +9,7 @@ design specs, kept for the reasoning behind decisions - is in
 code, this file is.
 
 Size: **about 27,000 lines of Python - 45 backend modules, 34 pages plus
-the plugin page, and the root helper - and a 1,678-test pytest suite
+the plugin page, and the root helper - and a 1,687-test pytest suite
 (about 15,400 lines).**
 
 **Contents:** 1. Architecture · 2. Module reference (2a Core, 2b Security,
@@ -649,8 +649,16 @@ the last line win reported settings sshd wasn't using.
   actual values, so going from "no" to the `prohibit-password` default no
   longer passes through "yes".
 
-`firewall_status()` reads `ufw status verbose` / `firewall-cmd --list-all`
-**privileged** (both silently return empty output without root);
+`firewall_status()` reads whether the firewall is on **without root**, so
+no page asks for a password just by opening: every polkit prompt counts
+toward faillock, Cancel counts as a failure, and a few cancelled prompts
+lock every login. ufw is active when `/etc/ufw/ufw.conf` says `ENABLED=yes`
+and `ufw.service` is active (`ufw status` refuses to run without root);
+either half alone is reported in `.note`. firewalld is active when its
+service is. `firewall_rules()` reads the rules - `ufw status verbose` /
+`firewall-cmd --list-all`, which need root - and the Security page calls it
+only from its Show Rules button. `firewall_enable()`/`firewall_disable()`
+start and stop `ufw.service` with `--now`, so the status matches right away.
 `firewall_allow_port`/`firewall_deny_port(port, protocol="tcp")` (on a stopped
 firewalld these go through `firewall-offline-cmd`, since `firewall-cmd` needs
 the daemon). `sudoers_check() -> CommandResult` runs `visudo -cf /etc/sudoers`
@@ -1169,7 +1177,14 @@ copied out.
   compile or link step would notice. `optional_policy()` blocks are kept;
   the link catches a missing module.
 - **Drafting** (`policy_draft`). Denial lines become one `Rule` per
-  (source, target, class), permissions merged. Each rule is allow,
+  (source, target, class), permissions merged. Denial text can come from
+  a saved log, a bug report or a paste, and the .te it becomes goes
+  through m4 at Build - so a permission name that isn't an identifier is
+  dropped (an m4 command between the braces would otherwise run as the
+  user), and `annotate()` drops permissions the source's class doesn't
+  have, skipping a rule left with none or with a class the source lacks.
+  `gen_te()` writes no rule with a non-identifier name, whatever its
+  origin. The page notes each drop on the rule. Each rule is allow,
   dontaudit, one of its interfaces (tightest first: fewest permissions
   granted beyond the denial, on any target), or skip. "Use the policy
   source" skips each rule the source's compiled policy already allows and
@@ -1656,7 +1671,7 @@ Pages that need fresh data have their own Refresh/Re-scan button.
 
 ## 4. Testing
 
-**The suite**: `tests/`, 1,678 tests in 56 files - one `test_<module>.py`
+**The suite**: `tests/`, 1,687 tests in 56 files - one `test_<module>.py`
 per backend module plus the helper (`test_helper.py`,
 `test_helper_backups.py`, `test_helper_shapes.py`), `test_resources.py`,
 `test_stock_configs.py`, `test_te_lint.py` and the GTK smoke test - run with

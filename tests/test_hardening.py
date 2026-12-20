@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 from atropa.backend import hardening
+from tests.conftest import set_ufw
 
 # The sandbox container has real /sys/kernel/security/apparmor and
 # /proc/cmdline mounts from the host, so hardening.apparmor_status()'s
@@ -543,7 +544,7 @@ def test_run_audit_healthy_system_all_pass_or_expected(fake_run, fake_which, mon
     core items we control cleanly here."""
     fake_which.update({"ufw", "sshd", "fail2ban-client", "aa-status", "auditctl", "arch-audit"})
 
-    fake_run.set_response(["pkexec", "ufw", "status", "verbose"], stdout="Status: active\n")
+    set_ufw(fake_run, True)
     conf = tmp_path / "sshd_config"
     conf.write_text("PermitRootLogin no\nPasswordAuthentication no\n")
     monkeypatch.setattr(hardening.security_mod, "SSHD_CONFIG", conf)
