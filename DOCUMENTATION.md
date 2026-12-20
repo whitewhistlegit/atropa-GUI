@@ -8,8 +8,8 @@ design specs, kept for the reasoning behind decisions - is in
 [`docs/HISTORY.md`](docs/HISTORY.md); it isn't kept up to date with the
 code, this file is.
 
-Size: **about 27,000 lines of Python - 45 backend modules, 34 pages plus
-the plugin page, and the root helper - and a 1,699-test pytest suite
+Size: **about 27,000 lines of Python - 46 backend modules, 34 pages plus
+the plugin page, and the root helper - and a 1,707-test pytest suite
 (about 15,400 lines).**
 
 **Contents:** 1. Architecture · 2. Module reference (2a Core, 2b Security,
@@ -280,7 +280,19 @@ old per-command behavior.
 
 ## 2a. Core
 
-### Packages (`pacman.py` / `pages/packages.py`)
+### Packages (`pacman.py`, `self_update.py` / `pages/packages.py`)
+
+**Updating Atropa itself** (`self_update.py`, the Packages page's Atropa
+row). Check reads the installed package (`pacman -Q atropa-git`, then
+`atropa`) and the repository with `git ls-remote` - main's head for
+atropa-git (against the `.g<sha>` in its version), the newest `vX.Y.Z` tag
+for atropa - only when clicked. Build Update shallow-clones the repository
+into `~/.cache/atropa/update` and runs `makepkg -fC` on that flavour's
+PKGBUILD, tests included, as the user. It stops there: installing a
+package file is root code, and the helper only `pacman -U`s files pacman
+downloaded itself, so the page shows the one `sudo pacman -U <file>`
+command (with Copy) and the user runs it. A source checkout is told to
+`git pull`.
 - `Package(name, version, installed=True, description="", repo="")` — `repo`
   is `"core"`, `"extra"`, ... or `"aur"`
 - `PendingUpdate(name, old_version, new_version)` — parsed via regex
@@ -1695,7 +1707,7 @@ Pages that need fresh data have their own Refresh/Re-scan button.
 
 ## 4. Testing
 
-**The suite**: `tests/`, 1,699 tests in 56 files - one `test_<module>.py`
+**The suite**: `tests/`, 1,707 tests in 57 files - one `test_<module>.py`
 per backend module plus the helper (`test_helper.py`,
 `test_helper_backups.py`, `test_helper_shapes.py`), `test_resources.py`,
 `test_stock_configs.py`, `test_te_lint.py` and the GTK smoke test - run with

@@ -33,7 +33,7 @@ Each sidebar entry is a module:
 
 | Module | What it does |
 |---|---|
-| **Package Management** | Pending updates (checked without touching the package database), Arch-news check before upgrading, full system upgrade (live output), post-upgrade health checks (failed units, reboot, microcode), pacman.conf toggles (color, parallel downloads, multilib), search repo + AUR (via `paru`/`yay` if installed), install/remove, orphans, cache cleanup |
+| **Package Management** | Pending updates (checked without touching the package database), Arch-news check before upgrading, full system upgrade (live output), post-upgrade health checks (failed units, reboot, microcode), pacman.conf toggles (color, parallel downloads, multilib), search repo + AUR (via `paru`/`yay` if installed), install/remove, orphans, cache cleanup, check for and build an Atropa update (you install it with one `sudo pacman -U`) |
 | **System** | Hostname, timezone/NTP, locale (incl. `locale.gen`), console keymap and X11 layout |
 | **Network** | NetworkManager devices, Wi-Fi, static IP/DHCP (systemd-networkd is detected but read-only) |
 | **Users & Groups** | Create/modify/delete users and groups, lock/unlock and set passwords |
@@ -201,7 +201,7 @@ ruff check .
 python3 -m pytest -q
 ```
 
-The suite is 1,699 tests across every backend module, the privileged
+The suite is 1,707 tests across every backend module, the privileged
 helper, Arch's stock config files and real SELinux drafts. It fakes the one
 subprocess boundary (`privilege._subprocess_run`) rather than mocking each
 module, so the code under test is the same code that runs on the machine.
