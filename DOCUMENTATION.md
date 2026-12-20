@@ -9,7 +9,7 @@ design specs, kept for the reasoning behind decisions - is in
 code, this file is.
 
 Size: **about 27,000 lines of Python - 46 backend modules, 34 pages plus
-the plugin page, and the root helper - and a 1,707-test pytest suite
+the plugin page, and the root helper - and a 1,714-test pytest suite
 (about 15,400 lines).**
 
 **Contents:** 1. Architecture · 2. Module reference (2a Core, 2b Security,
@@ -1228,6 +1228,25 @@ copied out.
   whose permissions are exactly a policy set is written with the set's
   name (`all_*_perms` excepted). Modules are named `atropa_dev_<domain>`,
   with `_local` added if the policy has a module by that name.
+- **Safeguards.** The coverage check also asks for `dontaudit` rules
+  (`PolicyChecker.check(ruletype="dontaudit")`): a denial the policy
+  silences on purpose shows up only while dontaudit rules are off. A rule
+  behind a boolean that's off, or silenced that way, defaults to skip
+  (`Rule.auto_skipped`) instead of a plain allow, and says to turn the
+  boolean on or leave it off by design; a decision the user made, or a
+  picked path, is left alone. The source row says which compiled policy
+  coverage read (`coverage_source()`: the file, its build time, the tree's
+  branch@commit and uncommitted changes) and warns when it was built
+  before the tree's latest commit. Drafts are linted with te_lint as at
+  Install (`lint_text()` expands interface calls into what they grant).
+  "Only since the last policy load" reads denials after
+  `last_policy_load()` - the later of this boot and the installed policy
+  file's time, or this boot on a store-managed system, since the audit
+  record of a load sits in a root-only log while auditd runs. The export
+  button copies `tree_patch()`: a unified diff appending the rules to the
+  tree .te that declares the domain (`PolicyKB.type_files`, which also
+  maps `<prefix>_template(x)` to `x_t`), with a gen_require for the types
+  that file doesn't declare - for `git apply` in the tree.
 - **Build** (`policy_draft.build()`). Against a tree: the tree's own
   `Rules.modular` steps - m4 with its support macros,
   `tmp/generated_definitions.conf` and `tmp/all_interfaces.conf` (so the
@@ -1707,7 +1726,7 @@ Pages that need fresh data have their own Refresh/Re-scan button.
 
 ## 4. Testing
 
-**The suite**: `tests/`, 1,707 tests in 57 files - one `test_<module>.py`
+**The suite**: `tests/`, 1,714 tests in 57 files - one `test_<module>.py`
 per backend module plus the helper (`test_helper.py`,
 `test_helper_backups.py`, `test_helper_shapes.py`), `test_resources.py`,
 `test_stock_configs.py`, `test_te_lint.py` and the GTK smoke test - run with

@@ -21,7 +21,8 @@ gi.require_version("Adw", "1")
 
 from gi.repository import Adw, Gdk, Gio, GLib, Gtk  # noqa: E402
 
-from atropa.backend import policy_draft, policy_fc, policy_source, selinux
+from atropa.backend import policy_draft, policy_fc, policy_source, selinux, te_lint
+from atropa.ui import selinux_lint
 from atropa.ui.pages import BasePage, esc
 from atropa.ui.selinux_explorer import PathExplorer
 
@@ -70,6 +71,9 @@ class SelinuxDevPage(BasePage):
         self._buffers: dict[str, Gtk.TextBuffer] = {}  # "te", "fc", "if" for the shown program
         self._labels: dict[str, policy_fc.Program] = {}  # domain -> its package's file groups
         self._checker = None  # denial_advice.PolicyChecker for the source's compiled policy, if any
+        self._coverage_source: policy_draft.CoverageSource | None = None  # which policy file the checker reads
+        self._lint_row: Adw.ExpanderRow | None = None
+        self._lint_rows: list = []
         self._checking: set[str] = set()  # domains whose coverage is being looked up
         self._build_row: Adw.ActionRow | None = None
         # (the module texts built, result or None while building): the build row shows it while the
@@ -115,6 +119,10 @@ class SelinuxDevPage(BasePage):
         read_row.add_suffix(journal_btn)
         read_row.add_suffix(audit_btn)
         denials_group.add(read_row)
+        self.since_load_row = Adw.SwitchRow(
+            title="Only since the last policy load",
+            subtitle="Older denials may be ones the current policy already fixes")
+        denials_group.add(self.since_load_row)
         self.summary_row = Adw.ActionRow(title="No denials read yet")
         denials_group.add(self.summary_row)
 
@@ -130,13 +138,14 @@ class SelinuxDevPage(BasePage):
     def _load_source():
         source = policy_source.find_source()
         if not source.usable:
-            return source, None, None
+            return source, None, None, None
         kb = policy_source.load(source)
         try:
             runtime = {boolean.name: boolean.active for boolean in selinux.list_booleans()}
         except Exception:  # noqa: BLE001 - getsebool missing: the compiled defaults then
             runtime = {}
-        return source, kb, policy_draft.policy_checker(source, runtime)
+        checker = policy_draft.policy_checker(source, runtime)
+        return source, kb, checker, policy_draft.coverage_source(source) if checker else None
 
     def _on_source_loaded(self, result, error) -> None:
         if error:
@@ -144,7 +153,7 @@ class SelinuxDevPage(BasePage):
             self.source_row.set_title("Couldn't read the policy source")
             self.source_row.set_subtitle(esc(error))
             return
-        self._source, self._kb, self._checker = result
+        self._source, self._kb, self._checker, self._coverage_source = result
         for rules in self._by_domain.values():  # another source answers differently
             for rule in rules:
                 rule.coverage = None
@@ -155,9 +164,15 @@ class SelinuxDevPage(BasePage):
         else:
             kind = "Source tree" if self._source.kind == "tree" else "Installed headers"
             self.source_row.set_title(esc(f"{kind} · {self._source.name}"))
+            cov = self._coverage_source
+            coverage = "No coverage check (no compiled policy, or setools isn't installed)"
+            if cov is not None:
+                coverage = f"Coverage against {cov.describe()}"
+                if cov.stale:
+                    coverage += " - built before the tree's latest commit: rebuild it, or coverage is out of date"
             self.source_row.set_subtitle(esc(
                 f"{self._source.root}\n{len(self._kb.interfaces)} interfaces · {len(self._kb.perm_sets)} permission "
-                f"sets · {len(self._kb.classes)} classes"
+                f"sets · {len(self._kb.classes)} classes\n{coverage}"
             ))
         self._annotate_all()
         if self._domain:
@@ -198,9 +213,27 @@ class SelinuxDevPage(BasePage):
         self.clear_rows(self.programs_group, self._domain_rows)
         self._domain_rows = [self.start_loading(self.programs_group, "Reading…")]
 
+        since_load = self.since_load_row.get_active()
+
         def work():
-            lines = selinux.list_all_denials(since=selinux.get_setup_mode_started_at(), source=source)
-            return len(lines), policy_draft.rules_from_denials(lines)
+            since, note = selinux.get_setup_mode_started_at(), ""
+            if since_load:
+                from datetime import datetime, timezone
+
+                loaded, how = policy_draft.last_policy_load(store_managed=selinux.store_marker() is not None)
+                if loaded:
+                    when = datetime.fromtimestamp(loaded, timezone.utc)
+                    try:
+                        setup = datetime.fromisoformat(since) if since else None
+                        if setup is not None and setup.tzinfo is None:
+                            setup = setup.astimezone()
+                    except ValueError:
+                        setup = None
+                    if setup is None or when > setup:
+                        since = when.isoformat()
+                    note = f"Since {how} ({when.astimezone():%Y-%m-%d %H:%M})"
+            lines = selinux.list_all_denials(since=since, source=source)
+            return len(lines), policy_draft.rules_from_denials(lines), note
 
         self.run_async(work, self._on_denials_read)
 
@@ -211,8 +244,9 @@ class SelinuxDevPage(BasePage):
             self.summary_row.set_title("Couldn't read denials")
             self.summary_row.set_subtitle(esc(error))
             return
-        count, self._by_domain = result
+        count, self._by_domain, since_note = result
         self.summary_row.set_title(f"{len(self._by_domain)} program(s) · {count} denial line(s)")
+        self.summary_row.set_subtitle(esc(since_note))
         self._annotate_all()
         self._render_domains()
 
@@ -323,9 +357,17 @@ class SelinuxDevPage(BasePage):
         copy_btn = Gtk.Button(icon_name="edit-copy-symbolic", valign=Gtk.Align.CENTER,
                               tooltip_text="Copy the .te, .fc and .if")
         copy_btn.connect("clicked", self._on_copy)
-        for button in (copy_btn, log_btn, build_btn):
+        patch_btn = Gtk.Button(icon_name="document-export-symbolic", valign=Gtk.Align.CENTER,
+                               visible=bool(self._source and self._source.kind == "tree"),
+                               tooltip_text="Copy the rules as a patch for the tree's own module (git apply)")
+        patch_btn.connect("clicked", self._on_copy_patch)
+        for button in (patch_btn, copy_btn, log_btn, build_btn):
             self._build_row.add_suffix(button)
         actions.append(self._build_row)
+        # te_lint, as at Install: interface calls are linted by what they grant.
+        self._lint_row = Adw.ExpanderRow(title="Lint")
+        self._lint_rows = []
+        actions.append(self._lint_row)
         module_group.add(actions)
         self._update_te()
 
@@ -373,8 +415,13 @@ class SelinuxDevPage(BasePage):
         where = "Your tree" if self._source and self._source.kind == "tree" else "The loaded policy"
         if rule.coverage == "allowed":
             return f"{where} already allows this"
+        skipped = " - skipped rather than allowed" if rule.auto_skipped and rule.decision == policy_draft.SKIP else ""
+        if rule.coverage == "dontaudit":
+            return (f"{where} silences this on purpose (dontaudit): it's logged only while dontaudit rules are "
+                    f"off{skipped}")
         booleans = rule.coverage.removeprefix("boolean:").replace(",", ", ")
-        return f"{where} has this behind booleans that are off: {booleans}"
+        return (f"{where} has this behind booleans that are off: {booleans}. Turn one on if this should work, "
+                f"or leave it off by design{skipped}")
 
     def _check_coverage(self, domain: str) -> None:
         rules = self._by_domain.get(domain, [])
@@ -506,7 +553,34 @@ class SelinuxDevPage(BasePage):
     def _te(self) -> str:
         return self._texts()["te"]
 
+    def _update_lint(self) -> None:
+        if self._lint_row is None:
+            return
+        for row in self._lint_rows:
+            self._lint_row.remove(row)
+        self._lint_rows = []
+        text = policy_draft.lint_text(self._by_domain.get(self._domain, []), self._kb)
+        findings = te_lint.lint(text) if text else []
+        self._lint_row.set_subtitle(esc(selinux_lint.badge(findings) if findings else "Nothing flagged"))
+        for finding in findings:
+            row = Adw.ActionRow(title=esc(finding.message), subtitle=esc(finding.why))
+            row.set_subtitle_lines(3)
+            self._lint_row.add_row(row)
+            self._lint_rows.append(row)
+
+    def _on_copy_patch(self, _btn) -> None:
+        if self._kb is None:
+            return
+        try:
+            rel, patch = policy_draft.tree_patch(self._domain, self._by_domain.get(self._domain, []), self._kb)
+        except (ValueError, OSError) as exc:
+            self.notify(str(exc), is_error=True)
+            return
+        Gdk.Display.get_default().get_clipboard().set(patch)
+        self.notify(f"Copied a patch for {rel} - apply it in the tree with git apply")
+
     def _update_te(self) -> None:
+        self._update_lint()
         if self._buffers:
             for ext, text in self._texts().items():
                 self._buffers[ext].set_text(text)

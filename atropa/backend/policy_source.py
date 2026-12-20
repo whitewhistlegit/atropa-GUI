@@ -47,7 +47,7 @@ SELINUX_CONFIG = Path("/etc/selinux/config")
 SHARE_DIR = Path("/usr/share/selinux")
 SELINUXFS_CLASSES = Path("/sys/fs/selinux/class")
 CACHE_DIR = Path.home() / ".cache" / "atropa" / "policy-source"
-CACHE_VERSION = 1
+CACHE_VERSION = 2  # 2: PolicyKB.type_files
 # Source trees the user picked on the Dev page, most recent first.
 TREES_FILE = Path.home() / ".local" / "share" / "atropa" / "selinux-review" / "policy-trees.json"
 # Interfaces whose expansion grants more distinct (target, class) pairs than
@@ -93,6 +93,7 @@ class PolicyKB:
     perm_sets: dict = field(default_factory=dict)  # name -> frozenset(perms)
     perm_set_class: dict = field(default_factory=dict)  # name -> owning class, "*socket" or None
     types: set = field(default_factory=set)  # from a tree's .te files; empty for headers
+    type_files: dict = field(default_factory=dict)  # type -> the tree .te that declares it
     attributes: set = field(default_factory=set)
     interfaces: dict = field(default_factory=dict)  # name -> Interface
     iface_index: dict = field(default_factory=dict)  # (target, class) -> [interface names]
@@ -386,7 +387,13 @@ def _scan_te(kb: PolicyKB, te_files) -> None:
     for path in te_files:
         text = m4lite.strip_comments(_read(path))
         kb.module_names.add(os.path.basename(path)[:-3])
-        kb.types.update(t for t in _TYPE_DECL.findall(text) if "$" not in t)
+        declared = [t for t in _TYPE_DECL.findall(text) if "$" not in t]
+        kb.types.update(declared)
+        for t in declared:
+            kb.type_files.setdefault(t, path)
+        # Templates declare <prefix>_t for their first argument (ssh_server_template(sshd) -> sshd_t).
+        for prefix in re.findall(r"^\s*\w+_template\(\s*`?(\w+)", text, re.M):
+            kb.type_files.setdefault(f"{prefix}_t", path)
         for line in re.findall(r"^\s*(?:type|typealias)\b[^;]*;", text, re.M):
             for group, single in _ALIAS_DECL.findall(line):
                 kb.types.update(group.split() if group else [single])

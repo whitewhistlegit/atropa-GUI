@@ -47,7 +47,10 @@ class Rule:
     iface: str = ""
     choices: list = field(default_factory=list)  # [(interface, extra perms)], tightest first
     perm_set: str = ""  # a policy set that is exactly perms
-    coverage: str | None = None  # None unchecked, "" not granted, "allowed", or "boolean:a,b" (granted when on)
+    # None unchecked, "" not granted, "allowed", "boolean:a,b" (granted when
+    # on), or "dontaudit" (the policy silences it on purpose)
+    coverage: str | None = None
+    auto_skipped: bool = False  # set to skip by the coverage check, not by the user
     declared: bool = False  # added from the path explorer, not from a denial
     malformed: int = 0  # permission names in the denial text that weren't identifiers, dropped
     dropped: frozenset = frozenset()  # permissions the policy source's class doesn't have, dropped
@@ -170,14 +173,110 @@ def check_coverage(rules: list[Rule], checker) -> None:
         if not rule.perms:
             rule.coverage = ""
             continue
-        verdict = checker.check(rule.src, rule.src if rule.tgt == "self" else rule.tgt, rule.tclass,
-                                sorted(rule.perms))
+        tgt, perms = rule.src if rule.tgt == "self" else rule.tgt, sorted(rule.perms)
+        verdict = checker.check(rule.src, tgt, rule.tclass, perms)
         if verdict.status == "allowed":
             rule.coverage = "allowed"
         elif verdict.status == "boolean":
             rule.coverage = "boolean:" + ",".join(verdict.booleans)
+        elif checker.check(rule.src, tgt, rule.tclass, perms, ruletype="dontaudit").status == "allowed":
+            # Logged only because dontaudit rules are off (semodule -DB).
+            rule.coverage = "dontaudit"
         else:
             rule.coverage = ""
+        # Behind an off boolean, the policy keeps it off by design (or a
+        # boolean turns it on); silenced, it's noise. Either way a plain
+        # allow is the wrong default - unless the user already chose.
+        if rule.coverage != "" and rule.coverage != "allowed" and rule.decision == ALLOW and not rule.declared:
+            rule.decision, rule.iface, rule.auto_skipped = SKIP, "", True
+
+
+@dataclass
+class CoverageSource:
+    """Which compiled policy coverage was checked against - so a stale build doesn't pass unnoticed."""
+    path: str  # the policy file; "" for the running policy
+    built: float = 0.0  # its mtime
+    branch: str = ""
+    commit: str = ""
+    dirty: bool = False  # uncommitted changes in tracked files
+    commit_time: float = 0.0
+
+    @property
+    def stale(self) -> bool:
+        """Built before the tree's latest commit: coverage reflects older policy."""
+        return bool(self.path and self.commit_time and self.built and self.built < self.commit_time)
+
+    def describe(self) -> str:
+        if not self.path:
+            return "the running policy"
+        import time
+
+        text = f"{os.path.basename(self.path)}, built {time.strftime('%Y-%m-%d %H:%M', time.localtime(self.built))}"
+        if self.commit:
+            text += f", tree at {self.branch or 'detached'}@{self.commit}" + (" with uncommitted changes" if self.dirty else "")
+        return text
+
+
+def coverage_source(source) -> CoverageSource | None:
+    """The policy file policy_checker() reads for `source`, with the tree's git state (read without root)."""
+    from . import policy_source
+    from .privilege import run_unprivileged
+
+    path = policy_source.compiled_policy(source)
+    if path is None:
+        return None
+    if not path:
+        return CoverageSource("")
+    cov = CoverageSource(path)
+    try:
+        cov.built = os.path.getmtime(path)
+    except OSError:
+        pass
+    root = source.root
+
+    def git(*args: str) -> str:
+        result = run_unprivileged(["git", "-C", root, *args], timeout=15)
+        return result.stdout.strip() if result.ok else ""
+
+    cov.commit = git("rev-parse", "--short", "HEAD")
+    if cov.commit:
+        cov.branch = git("rev-parse", "--abbrev-ref", "HEAD")
+        cov.dirty = bool(git("status", "--porcelain", "--untracked-files=no"))
+        try:
+            cov.commit_time = float(git("log", "-1", "--format=%ct") or 0)
+        except ValueError:
+            pass
+    return cov
+
+
+def last_policy_load(store_managed: bool = False, selinux_type: str | None = None) -> tuple[float, str]:
+    """
+    (epoch seconds, how it was worked out) of the last policy load, read
+    without root: auditd keeps the MAC_POLICY_LOAD records in a root-only log.
+    Boot loads the policy; a later install with semodule -i rewrites and
+    loads /etc/selinux/<type>/policy/policy.NN. A store-managed system
+    installs for the next boot, so there only the boot counts.
+    """
+    from . import policy_source
+
+    boot = 0.0
+    try:
+        with open("/proc/stat") as f:
+            boot = float(next(line.split()[1] for line in f if line.startswith("btime ")))
+    except (OSError, StopIteration, ValueError):
+        pass
+    if store_managed:
+        return boot, "this boot (store installs load at the next boot)"
+    name = selinux_type or policy_source.running_policy_name()
+    newest = 0.0
+    for p in glob.glob(f"/etc/selinux/{name}/policy/policy.[0-9]*"):
+        try:
+            newest = max(newest, os.path.getmtime(p))
+        except OSError:
+            pass
+    if newest > boot:
+        return newest, "the last policy install"
+    return boot, "this boot"
 
 
 # What a path picked in the explorer gets by default: read it (or search a directory).
@@ -303,6 +402,69 @@ def gen_te(module: str, rules: list[Rule], decls: dict | None = None, own: list 
     while out and out[-1] == "":
         out.pop()
     return "\n".join(out) + "\n"
+
+
+def lint_text(rules: list[Rule], kb: PolicyKB | None) -> str:
+    """
+    The draft as te_lint reads it: plain allow/dontaudit lines with explicit
+    permissions. te_lint can't read refpolicy syntax, so interface calls are
+    expanded into what the interface grants (from the policy source) and
+    permission-set names into their permissions - a call that grants
+    /etc/shadow access is flagged like a plain rule that does.
+    """
+    lines = []
+    for rule in rules:
+        if rule.decision == SKIP or not _writable(rule):
+            continue
+        if rule.decision == IFACE and rule.iface:
+            iface = kb.interfaces.get(rule.iface) if kb else None
+            for (tgt, cls), perms in sorted((iface.rules if iface else {}).items()):
+                if perms and all(_IDENT.match(n) for n in (tgt, cls, *perms)):
+                    lines.append(f"allow {rule.src} {tgt}:{cls} {{ {' '.join(sorted(perms))} }};")
+            continue
+        kind = "dontaudit" if rule.decision == DONTAUDIT else "allow"
+        lines.append(f"{kind} {rule.src} {rule.tgt}:{rule.tclass} {{ {' '.join(sorted(rule.perms))} }};")
+    return "\n".join(dict.fromkeys(lines)) + "\n" if lines else ""
+
+
+def tree_patch(domain: str, rules: list[Rule], kb: PolicyKB) -> tuple[str, str]:
+    """
+    (path in the tree, unified diff) adding the drafted rules to the .te that
+    declares `domain` - the change belongs in the policy source, not in a
+    separate module, when the tree is the user's own. Types the file doesn't
+    declare go in a gen_require. ValueError when there's nothing to add or
+    the tree doesn't declare the domain.
+    """
+    import difflib
+
+    if kb.source.kind != "tree":
+        raise ValueError("A tree patch needs a policy tree as the source, not installed headers")
+    te_path = kb.type_files.get(domain)
+    if not te_path:
+        raise ValueError(f"The tree doesn't declare {domain}")
+    body = gen_te("atropa_patch", rules).splitlines()[1:]
+    if not any(line.strip() and not line.startswith(("gen_require", "\ttype ", "')")) for line in body):
+        raise ValueError("No rules to add: every rule is skipped")
+    out, i = [], 0
+    while i < len(body):
+        if body[i] == "gen_require(`" and i + 2 < len(body) and body[i + 2] == "')":
+            types = body[i + 1].strip().removeprefix("type ").rstrip(";").split(", ")
+            foreign = [t for t in types if kb.type_files.get(t) != te_path]
+            if foreign:
+                out += ["gen_require(`", "\ttype " + ", ".join(foreign) + ";", "')"]
+            i += 3
+            continue
+        out.append(body[i])
+        i += 1
+    while out and not out[0].strip():
+        out.pop(0)
+    with open(te_path, encoding="utf-8") as f:
+        original = f.read()
+    added = original.rstrip("\n") + "\n\n# Drafted in Atropa from SELinux denials\n" + "\n".join(out).rstrip() + "\n"
+    rel = os.path.relpath(te_path, kb.source.root)
+    diff = difflib.unified_diff(original.splitlines(keepends=True), added.splitlines(keepends=True),
+                                fromfile=f"a/{rel}", tofile=f"b/{rel}")
+    return rel, "".join(diff)
 
 
 def gen_fc(module: str) -> str:
