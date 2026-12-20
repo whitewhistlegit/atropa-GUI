@@ -218,6 +218,9 @@ def set_ufw(fake_run, active: bool) -> None:
     security.UFW_CONF.write_text(f"ENABLED={'yes' if active else 'no'}\n")
     fake_run.set_response(["systemctl", "is-active", "ufw"], stdout="active\n" if active else "inactive\n",
                           returncode=0 if active else 3)
+    # What ufw itself says as root, for callers that confirm (firewall_rules).
+    fake_run.set_response(["pkexec", "ufw", "status", "verbose"],
+                          stdout=f"Status: {'active' if active else 'inactive'}\n")
 
 
 @pytest.fixture(autouse=True)

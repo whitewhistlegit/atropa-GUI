@@ -161,11 +161,17 @@ class SecurityPage(BasePage):
         self.clear_rows(self.rules_group, self._rule_rows)
         self._rule_rows = []
         if error or not result.ok:
-            reason = str(error) if error else (result.stderr.strip() or "couldn't read the rules")
             self.rules_row.set_title("Couldn't read the rules")
-            self.rules_row.set_subtitle(esc(reason))
+            self.rules_row.set_subtitle(esc(str(error) if error else result.error))
             return False
-        lines = [line for line in result.stdout.splitlines() if line.strip()]
+        lines = result.lines
+        if result.loaded is False and self.fw_toggle.get_active():
+            # The unprivileged status said active; the firewall itself says not.
+            self._suppress_signals = True
+            self.fw_toggle.set_active(False)
+            self._suppress_signals = False
+            self.fw_status_row.set_title(self.fw_status_row.get_title().replace("active", "inactive"))
+            self.fw_status_row.set_subtitle("Configured on, but its rules aren't loaded - turn it on to load them")
         self.rules_row.set_title(f"{len(lines)} line(s)" if lines else "No rules")
         self.rules_row.set_subtitle("")
         for line in lines[:30]:
