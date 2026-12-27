@@ -257,8 +257,12 @@ def enable_fstrim() -> CommandResult:
 
 def journal_usage() -> int:
     """Bytes the persistent journal takes on disk; raises when journalctl can't say."""
-    result = run_unprivileged(["journalctl", "--disk-usage"], timeout=20)
+    result = run_unprivileged(["journalctl", "--quiet", "--disk-usage"], timeout=20)
     if not result.ok:
+        if "insufficient permissions" in result.stderr:
+            # Not in adm, systemd-journal or wheel: journalctl can't open the system journal at all.
+            raise RuntimeError("This account can't read the system journal, so its size isn't known - members of "
+                               "the adm, systemd-journal or wheel groups can")
         raise RuntimeError(result.stderr.strip() or f"journalctl --disk-usage exited with status {result.returncode}")
 
     match = JOURNAL_USAGE_RE.search(result.stdout)

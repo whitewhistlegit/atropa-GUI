@@ -297,13 +297,40 @@ class SelinuxBoolean:
     pending: bool  # differs from active if a non-persistent change is queued
 
 
+SELINUXFS = Path("/sys/fs/selinux")
+
+
+def _selinuxfs_mounted() -> bool:
+    """
+    selinuxfs is mounted - SELinux is enabled in the running kernel. The
+    bare directory isn't enough: a kernel with SELinux built in but not
+    enabled (an AppArmor system) can still have an empty /sys/fs/selinux.
+    """
+    return (SELINUXFS / "enforce").exists()
+
+
 def is_available() -> bool:
-    return Path("/sys/fs/selinux").exists() or shutil.which("sestatus") is not None
+    return _selinuxfs_mounted() or shutil.which("sestatus") is not None
 
 
 def get_status() -> SelinuxStatus:
     if not is_available():
         return SelinuxStatus(available=False, mode="Disabled")
+    if not shutil.which("sestatus"):
+        # Enabled in the kernel, userspace tools not installed: read the mode
+        # from selinuxfs, the policy name from the config.
+        try:
+            mode = "enforcing" if (SELINUXFS / "enforce").read_text().strip() == "1" else "permissive"
+        except OSError:
+            mode = "unknown"
+        try:
+            from .policy_source import running_policy_name
+
+            policy = running_policy_name()
+        except Exception:  # noqa: BLE001
+            policy = ""
+        return SelinuxStatus(available=True, mode=mode, policy=policy,
+                             raw="sestatus isn't installed (policycoreutils): mode read from selinuxfs")
 
     result = run_unprivileged(["sestatus"])
     text = result.stdout
@@ -317,7 +344,7 @@ def get_status() -> SelinuxStatus:
     # to come back available with mode "unknown", which sent Quick Setup to
     # run setenforce on a disabled SELinux instead of saying it's a manual step.
     selinux_status = field_value("SELinux status").lower()
-    if selinux_status == "disabled" or (not selinux_status and not Path("/sys/fs/selinux").exists()):
+    if selinux_status == "disabled" or (not selinux_status and not _selinuxfs_mounted()):
         return SelinuxStatus(available=False, mode="disabled", raw=text.strip())
 
     return SelinuxStatus(
