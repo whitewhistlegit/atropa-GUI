@@ -49,6 +49,9 @@ class Comparison:
     permissive: list = field(default_factory=list)
     # type_transition rules the build adds; the process ones are new ways into a domain
     added_transitions: list = field(default_factory=list)
+    # New ways into roles: added role allows / role transitions, users gaining roles
+    role_changes: list = field(default_factory=list)
+    sensitive: int = 0  # how many privileged domains the build defines (for "into a privileged domain")
     built_from: int = 0  # modules linked
     left_out: list = field(default_factory=list)  # built .pp files modules.conf doesn't enable, not compared
 
@@ -140,6 +143,94 @@ def added_transitions(sediff_text: str) -> list[str]:
     return rules
 
 
+# Domains whose entry is itself a widening: unconfined ones and those that
+# can load policy, switch enforcement, load kernel modules, relabel to the
+# binary policy or write shadow passwords. Read from the build's own
+# attributes, so it holds for any tree - te_lint's four hard-coded names
+# (unconfined_t, initrc_t, kernel_t, init_t) miss most of them.
+SENSITIVE_ATTRIBUTES = ("unconfined_domain_type", "can_load_policy", "can_setenforce", "can_load_kernmodule",
+                        "can_relabelto_binary_policy", "can_write_shadow_passwords")
+
+
+def attribute_members(seinfo_output: str) -> set[str]:
+    """Types listed by `seinfo -a ATTR -x` (indented under each "attribute NAME;" line)."""
+    members, listing = set(), False
+    for line in seinfo_output.splitlines():
+        if line.strip().startswith("attribute "):
+            listing = True
+            continue
+        if listing and line[:1] in ("\t", " ") and line.strip() and not line.strip().endswith(":"):
+            members.add(line.split()[0])
+    return members
+
+
+def _sensitive_types(policy: str) -> set[str] | None:
+    """Members of SENSITIVE_ATTRIBUTES in `policy`; None if seinfo failed (an attribute the policy lacks is fine)."""
+    found: set[str] = set()
+    for attribute in SENSITIVE_ATTRIBUTES:
+        lines: list[str] = []
+        result = run_unprivileged_streaming(_nice(["seinfo", "-a", attribute, "-x", policy]), lines.append, timeout=300)
+        text = "\n".join(lines)
+        if not result.ok and "attribute" not in text.lower():
+            return None
+        found |= attribute_members(text)
+    return found
+
+
+def privileged_entries(rules: list[str], transitions: list[str], sensitive: set[str]) -> list:
+    """
+    Dangerous findings for added rules that let processes enter a privileged
+    domain: `allow S X:process transition` (what grants entry) and
+    `type_transition S T:process X` (what makes it automatic), X in `sensitive`.
+    """
+    found = []
+    for rule in rules:
+        m = re.match(r"allow\s+(\S+)\s+(\S+)\s*:\s*process\s+(\{[^}]*\}|\S+);", rule)
+        if m and m.group(2) in sensitive and "transition" in m.group(3).strip("{}").split():
+            found.append(te_lint.Finding("to_privileged", te_lint.DANGEROUS,
+                                         f"{m.group(1)} may enter the privileged domain {m.group(2)}",
+                                         "Entering it is entering unconfined access or a power like loading policy "
+                                         "or switching enforcement.", 0))
+    for rule in transitions:
+        m = re.match(r"type_transition\s+(\S+)\s+(\S+)\s*:\s*process\s+(\S+);", rule)
+        if m and m.group(3) in sensitive:
+            found.append(te_lint.Finding("to_privileged", te_lint.DANGEROUS,
+                                         f"{m.group(1)} running {m.group(2)} becomes the privileged domain {m.group(3)}",
+                                         "Entering it is entering unconfined access or a power like loading policy "
+                                         "or switching enforcement.", 0))
+    return found
+
+
+def role_changes(sediff_text: str, sensitive: set[str] | None = None) -> list[str]:
+    """
+    Added role allows and role transitions, users gaining roles, and roles
+    gaining a privileged domain (one in `sensitive`) - how a confined user
+    reaches an admin domain as much as type transitions are. Listed, not linted.
+    """
+    out, section, user, role = [], "", "", ""
+    for line in sediff_text.splitlines():
+        header = _HEADER.match(line.strip())
+        if header:
+            section, user = header.group("name").lower(), ""
+            continue
+        stripped = line.strip()
+        if section in ("role allow rules", "role_transition rules") and stripped.startswith(("+ ", "* ")):
+            out.append(stripped[2:].strip())
+        elif section == "roles" and sensitive:
+            if stripped.startswith("* "):
+                role = stripped[2:].split()[0]
+            elif stripped.startswith("+ ") and role and stripped[2:].strip() in sensitive:
+                out.append(f"role {role} gains the privileged domain {stripped[2:].strip()}")
+        elif section == "users":
+            if stripped.startswith("* "):
+                user = stripped[2:].split()[0]
+            elif stripped.startswith("+ ") and line.startswith("      + "):
+                out.append(f"new user {stripped[2:].strip()}")
+            elif stripped.startswith("+ ") and user:
+                out.append(f"user {user} gains role {stripped[2:].strip()}")
+    return out
+
+
 def section_counts(sediff_text: str) -> dict:
     counts = {}
     for line in sediff_text.splitlines():
@@ -196,6 +287,10 @@ def compare_build(tree_root: str, on_line: Callable[[str], None], running: str =
         built_permissive, running_permissive = _permissive(expanded), _permissive(running)
         if built_permissive is None or running_permissive is None:
             return Comparison(False, "seinfo --permissive failed (setools)")
+        on_line("Reading the build's privileged domains…")
+        sensitive = _sensitive_types(expanded)
+        if sensitive is None:
+            return Comparison(False, "seinfo couldn't read the build's privileged-domain attributes")
         on_line(f"Comparing with {running} (sediff - this takes a while)…")
         lines: list[str] = []
         result = run_unprivileged_streaming(_nice(["sediff", running, expanded]), lines.append, timeout=1800)
@@ -208,11 +303,14 @@ def compare_build(tree_root: str, on_line: Callable[[str], None], running: str =
     linted = added + transitions
     findings = ([f for f in te_lint.lint("\n".join(linted) + "\n") if f.severity == te_lint.DANGEROUS]
                 if linted else [])
+    findings += privileged_entries(added, transitions, sensitive)
+    roles = role_changes(text, sensitive)
     permissive = sorted(built_permissive - running_permissive)
     on_line(f"{len(added)} allow rule(s) and {len(transitions)} type transition(s) added, "
             f"{len(findings)} dangerous finding(s), {len(permissive)} type(s) made permissive")
     return Comparison(True, sections=counts, added_rules=added, findings=findings, built_from=len(modules) + 1,
-                      permissive=permissive, left_out=left_out, added_transitions=transitions)
+                      permissive=permissive, left_out=left_out, added_transitions=transitions,
+                      role_changes=roles, sensitive=len(sensitive))
 
 
 def _last(result: CommandResult, fallback: str) -> str:

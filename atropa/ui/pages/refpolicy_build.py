@@ -214,6 +214,11 @@ class RefpolicyBuildPage(BasePage):
                                                                         for t in domain_entries[:6]) if domain_entries else "")
                       + (" …" if len(domain_entries) > 6 else ""),
                 wrap=True, xalign=0, max_width_chars=70, css_classes=["dim-label"]))
+        if result.role_changes:
+            box.append(Gtk.Label(
+                label=f"New ways into roles: {len(result.role_changes)} - " + "; ".join(result.role_changes[:8])
+                      + (" …" if len(result.role_changes) > 8 else ""),
+                wrap=True, xalign=0, max_width_chars=70))
         if result.left_out:
             box.append(Gtk.Label(
                 label=f"Not compared - built, but not enabled in modules.conf: {', '.join(result.left_out[:12])}"

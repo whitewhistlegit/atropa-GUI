@@ -407,7 +407,7 @@ def _base_findings(rule: Rule) -> list[Finding]:
         if not _is_self(rule) and has({"ptrace"}):
             found.append(_f("ptrace_other", DANGEROUS, f"ptrace on {target}",
                             "Tracing another domain means running code inside it.", rule, fix="drop", perms=["ptrace"]))
-        if target in ("unconfined_t", "initrc_t", "kernel_t") and has({"transition"}):
+        if target in ("unconfined_t", "initrc_t", "kernel_t", "init_t") and has({"transition"}):
             found.append(_f("to_unconfined", DANGEROUS, f"Transitions to {target}",
                             "Leaving for an unconfined domain ends confinement altogether.", rule))
         if not _is_self(rule) and has({"signal", "sigkill", "sigstop"}):

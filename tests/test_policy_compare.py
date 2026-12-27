@@ -154,3 +154,48 @@ def test_te_lint_refuses_a_transition_whose_new_type_isnt_a_name():
 
     findings = te_lint.lint("type_transition foo_t foo_exec_t:process +unconfined_t;\n")
     assert any(f.severity == te_lint.DANGEROUS and "Couldn't read" in f.message for f in findings)
+
+
+def test_attribute_members_from_seinfo():
+    out = "\nType Attributes: 1\n   attribute can_setenforce;\n\tbelladonna_t\n\tsecadm_t\n"
+    assert policy_compare.attribute_members(out) == {"belladonna_t", "secadm_t"}
+
+
+def test_entering_a_privileged_domain_is_dangerous_by_allow_or_transition():
+    sensitive = {"sysadm_t", "setfiles_t"}
+    rules = ["allow pk_t sysadm_t:process { transition sigchld };", "allow pk_t other_t:process transition;",
+             "allow pk_t sysadm_t:file read;"]
+    transitions = ["type_transition pk_t setfiles_exec_t:process setfiles_t;",
+                   "type_transition pk_t x_exec_t:process x_t;", "type_transition pk_t d_t:dir setfiles_t;"]
+    found = [f.message for f in policy_compare.privileged_entries(rules, transitions, sensitive)]
+    assert found == ["pk_t may enter the privileged domain sysadm_t",
+                     "pk_t running setfiles_exec_t becomes the privileged domain setfiles_t"]
+
+
+def test_role_changes_list_new_ways_into_roles():
+    text = """Roles (0 Added, 0 Removed, 1 Modified)
+   Modified Roles: 1
+      * staff_r (2 Added types)
+          + brave_t
+          + sysadm_t
+Users (1 Added, 0 Removed, 1 Modified)
+   Added Users: 1
+      + test_u
+   Modified Users: 1
+      * staff_u (1 Added roles)
+          Roles:
+          + sysadm_r
+Role allow Rules (1 Added, 0 Removed)
+   Added Role Allow Rules: 1
+      + allow staff_r sysadm_r;
+Role_transition Rules (1 Added, 0 Removed, 0 Modified)
+   Added Role_transition Rules: 1
+      + role_transition staff_r atropa_helper_exec_t:process sysadm_r;
+"""
+    assert policy_compare.role_changes(text, {"sysadm_t"}) == [
+        "role staff_r gains the privileged domain sysadm_t",
+        "new user test_u",
+        "user staff_u gains role sysadm_r",
+        "allow staff_r sysadm_r;",
+        "role_transition staff_r atropa_helper_exec_t:process sysadm_r;",
+    ]
