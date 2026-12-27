@@ -98,3 +98,135 @@ def test_compare_refuses_when_an_enabled_module_wasnt_built(tmp_path, fake_which
     (tree / "b.pp").unlink()
     result = policy_compare.compare_build(str(tree), lambda _l: None)
     assert not result.ok and "b" in result.error
+
+
+TRANSITIONS = """Type_transition Rules (3 Added, 1 Removed, 0 Modified)
+   Added Type_transition Rules: 3
+      + type_transition belladonna_t belladonna_var_lib_t:dir belladonna_aide_var_lib_t aide;
+      + type_transition foo_t foo_exec_t:process unconfined_t;
+      + type_transition bar_t bar_exec_t:process bar_child_t; [ bar_bool ]:True
+   Removed Type_transition Rules: 1
+      - type_transition a_t b_t:process c_t;
+"""
+
+
+def test_added_transitions_drop_the_object_name_te_lint_cant_read():
+    assert policy_compare.added_transitions(TRANSITIONS) == [
+        "type_transition belladonna_t belladonna_var_lib_t:dir belladonna_aide_var_lib_t;",
+        "type_transition foo_t foo_exec_t:process unconfined_t;",
+        "type_transition bar_t bar_exec_t:process bar_child_t;",
+    ]
+
+
+def test_a_transition_into_unconfined_is_dangerous_and_names_parse_cleanly():
+    from atropa.backend import te_lint
+
+    findings = te_lint.lint("\n".join(policy_compare.added_transitions(TRANSITIONS)) + "\n")
+    dangerous = [f.message for f in findings if f.severity == te_lint.DANGEROUS]
+    assert any("unconfined_t" in m for m in dangerous)
+    assert not any("Couldn't read" in m for m in dangerous)  # the named transition parsed
+
+
+def test_a_modified_transition_now_leading_to_unconfined_is_caught():
+    from atropa.backend import te_lint
+
+    text = ("Type_transition Rules (0 Added, 0 Removed, 1 Modified)\n   Modified Type_transition Rules: 1\n"
+            "      * type_transition foo_t foo_exec_t:process +unconfined_t -foo_child_t;\n"
+            "      * type_transition foo_t foo_conf_t:file +foo_rw_t -foo_ro_t foo.conf;\n")
+    assert policy_compare.added_transitions(text) == ["type_transition foo_t foo_exec_t:process unconfined_t;",
+                                                      "type_transition foo_t foo_conf_t:file foo_rw_t;"]
+    dangerous = [f.message for f in te_lint.lint(policy_compare.added_transitions(text)[0] + "\n")
+                 if f.severity == te_lint.DANGEROUS]
+    assert any("unconfined_t" in m for m in dangerous)
+
+
+def test_an_unreadable_transition_is_flagged_not_skipped():
+    from atropa.backend import te_lint
+
+    text = ("Type_transition Rules (1 Added, 0 Removed, 0 Modified)\n"
+            "      + type_transition some odd ::: shape\n")
+    lines = policy_compare.added_transitions(text)
+    assert lines and any(f.severity == te_lint.DANGEROUS for f in te_lint.lint("\n".join(lines) + "\n"))
+
+
+def test_te_lint_refuses_a_transition_whose_new_type_isnt_a_name():
+    from atropa.backend import te_lint
+
+    findings = te_lint.lint("type_transition foo_t foo_exec_t:process +unconfined_t;\n")
+    assert any(f.severity == te_lint.DANGEROUS and "Couldn't read" in f.message for f in findings)
+
+
+def test_attribute_members_from_seinfo():
+    out = "\nType Attributes: 1\n   attribute can_setenforce;\n\tbelladonna_t\n\tsecadm_t\n"
+    assert policy_compare.attribute_members(out) == {"belladonna_t", "secadm_t"}
+
+
+def test_entering_a_privileged_domain_is_dangerous_by_allow_or_transition():
+    sensitive = {"sysadm_t", "setfiles_t"}
+    rules = ["allow pk_t sysadm_t:process { transition sigchld };", "allow pk_t other_t:process transition;",
+             "allow pk_t sysadm_t:file read;"]
+    transitions = ["type_transition pk_t setfiles_exec_t:process setfiles_t;",
+                   "type_transition pk_t x_exec_t:process x_t;", "type_transition pk_t d_t:dir setfiles_t;"]
+    found = [f.message for f in policy_compare.privileged_entries(rules, transitions, sensitive)]
+    assert found == ["pk_t may enter the privileged domain sysadm_t",
+                     "pk_t running setfiles_exec_t becomes the privileged domain setfiles_t"]
+
+
+def test_role_changes_list_new_ways_into_roles():
+    text = """Roles (0 Added, 0 Removed, 1 Modified)
+   Modified Roles: 1
+      * staff_r (2 Added types)
+          + brave_t
+          + sysadm_t
+Users (1 Added, 0 Removed, 1 Modified)
+   Added Users: 1
+      + test_u
+   Modified Users: 1
+      * staff_u (1 Added roles)
+          Roles:
+          + sysadm_r
+Role allow Rules (1 Added, 0 Removed)
+   Added Role Allow Rules: 1
+      + allow staff_r sysadm_r;
+Role_transition Rules (1 Added, 0 Removed, 0 Modified)
+   Added Role_transition Rules: 1
+      + role_transition staff_r atropa_helper_exec_t:process sysadm_r;
+"""
+    assert policy_compare.role_changes(text, {"sysadm_t"}) == [
+        "role staff_r gains the privileged domain sysadm_t",
+        "new user test_u",
+        "user staff_u gains role sysadm_r",
+        "allow staff_r sysadm_r;",
+        "role_transition staff_r atropa_helper_exec_t:process sysadm_r;",
+    ]
+
+
+def test_an_attribute_target_with_privileged_members_is_flagged():
+    sensitive = {"sysadm_t", "unconfined_t"}
+    groups = {"userdomain": {"user_t", "sysadm_t", "unconfined_t"}, "plain_domains": {"user_t"}}
+    rules = ["allow staff_sudo_t userdomain:process { signal transition };",
+             "allow foo_t plain_domains:process transition;"]
+    found = [f.message for f in policy_compare.privileged_entries(rules, [], sensitive, lambda n: groups.get(n, set()))]
+    assert found == ["staff_sudo_t may enter userdomain, which includes privileged domains: sysadm_t, unconfined_t"]
+
+
+def test_a_modified_users_level_and_range_arent_roles():
+    text = """Users (0 Added, 0 Removed, 1 Modified)
+   Modified Users: 1
+      * staff_u (1 Added roles, Modified default level, Modified range)
+          Roles:
+          + sysadm_r
+          Default level:
+          + s0
+          - s0:c0
+          Range:
+          + s0 - s0:c0.c1023
+          - s0
+"""
+    assert policy_compare.role_changes(text) == ["user staff_u gains role sysadm_r"]
+
+
+def test_an_attribute_that_cant_be_expanded_fails_closed():
+    found = policy_compare.privileged_entries(["allow foo_t some_attr:process transition;"], [], {"sysadm_t"},
+                                              lambda n: None)
+    assert [f.message for f in found] == ["foo_t may enter some_attr, which couldn't be expanded to check"]

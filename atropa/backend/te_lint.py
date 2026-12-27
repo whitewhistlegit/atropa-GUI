@@ -228,6 +228,10 @@ def _scan(te_text: str) -> tuple[list[Rule], list[Finding]]:
             continue
         if keyword in _TRANSITION_KINDS and (match := _TRANSITION_RE.match(statement)):
             _kind, sources, _targets, classes, new_type = match.groups()
+            if not re.fullmatch(r"[A-Za-z_][\w.]*", new_type.rstrip(";")):
+                problems.append(Finding("unparseable", DANGEROUS, f"Couldn't read: {statement[:80]}",
+                                        "A transition whose new type isn't a plain name can't be checked.", line))
+                continue
             if "process" in _words(classes) and new_type.rstrip(";") in {"unconfined_t", "initrc_t", "kernel_t", "init_t"}:
                 problems.append(Finding("to_unconfined", DANGEROUS, f"New processes become {new_type}",
                                         "Leaving for an unconfined domain ends confinement altogether.", line))
@@ -403,7 +407,7 @@ def _base_findings(rule: Rule) -> list[Finding]:
         if not _is_self(rule) and has({"ptrace"}):
             found.append(_f("ptrace_other", DANGEROUS, f"ptrace on {target}",
                             "Tracing another domain means running code inside it.", rule, fix="drop", perms=["ptrace"]))
-        if target in ("unconfined_t", "initrc_t", "kernel_t") and has({"transition"}):
+        if target in ("unconfined_t", "initrc_t", "kernel_t", "init_t") and has({"transition"}):
             found.append(_f("to_unconfined", DANGEROUS, f"Transitions to {target}",
                             "Leaving for an unconfined domain ends confinement altogether.", rule))
         if not _is_self(rule) and has({"signal", "sigkill", "sigstop"}):
