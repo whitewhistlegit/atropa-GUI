@@ -9,6 +9,8 @@ three separate, separately-confirmed actions rather than one button.
 
 from __future__ import annotations
 
+import os
+
 import gi
 
 gi.require_version("Gtk", "4.0")
@@ -16,7 +18,7 @@ gi.require_version("Adw", "1")
 
 from gi.repository import Adw, Gio, Gtk  # noqa: E402
 
-from atropa.backend import refpolicy_build, selinux
+from atropa.backend import policy_compare, refpolicy_build, selinux
 from atropa.ui.pages import BasePage, esc
 
 
@@ -66,6 +68,20 @@ class RefpolicyBuildPage(BasePage):
         install_row.add_suffix(self.install_btn)
         intro_group.add(install_row)
 
+        # What installing the build would add, linted - not the whole tree's
+        # .te files, which are mostly interface calls and hold upstream access
+        # te_lint would call dangerous. Unprivileged, niced, on demand.
+        self.compare_btn = Gtk.Button(label="Compare", valign=Gtk.Align.CENTER, sensitive=False)
+        self.compare_btn.connect("clicked", lambda _b: self._on_compare_clicked())
+        compare_row = Adw.ActionRow(
+            title="Compare with the running policy",
+            subtitle="Diffs the build against the loaded policy (sediff) and lints the allow rules it would add "
+                     "- takes a while, needs no password",
+        )
+        compare_row.set_subtitle_lines(3)
+        compare_row.add_suffix(self.compare_btn)
+        intro_group.add(compare_row)
+
         activate_group = self.add_group(
             "3. Activate — switches the system to boot into this policy",
             "This is the consequential step. It edits /etc/selinux/config (backed up first), maps the "
@@ -110,6 +126,7 @@ class RefpolicyBuildPage(BasePage):
         self._source_dir = path
         self.source_row.set_subtitle(esc(path))
         self.build_btn.set_sensitive(True)
+        self.compare_btn.set_sensitive(os.path.isfile(os.path.join(path, "base.pp")))  # built before
         # Activate needs build.conf's NAME exactly - fill it in rather than leave it to be retyped.
         name = refpolicy_build.policy_name_of(path)
         if name and not self.policy_name_entry.get_text().strip():
@@ -157,7 +174,50 @@ class RefpolicyBuildPage(BasePage):
         handled = self.handle_command_result(result, error, success_message="Build finished")
         if not error and getattr(result, "ok", True):
             self.install_btn.set_sensitive(True)
+            self.compare_btn.set_sensitive(True)
         return handled
+
+    # -- compare (unprivileged) ---------------------------------------------------
+
+    def _on_compare_clicked(self) -> None:
+        if not self._source_dir:
+            return
+        source_dir = self._source_dir
+        self.run_streaming_operation(
+            "Comparing the build with the running policy",
+            lambda on_line: policy_compare.compare_build(source_dir, on_line),
+            self._on_compared,
+        )
+
+    def _on_compared(self, result, error) -> bool:
+        if error or not result.ok:
+            self.notify(f"Compare failed: {error or result.error}", is_error=True)
+            return False
+        grouped: dict[str, list] = {}
+        for finding in result.findings:
+            grouped.setdefault(finding.message, []).append(finding)
+        parts = []
+        for name, (added, removed, modified) in sorted(result.sections.items()):
+            parts.append(f"{name} +{added} -{removed}" + (f" ~{modified}" if modified else ""))
+        changed = ", ".join(parts) or "no differences"
+        heading = (f"{len(result.added_rules)} allow rule(s) added, "
+                   f"{len(result.findings)} dangerous" if result.added_rules else "The build adds no allow rules")
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        box.append(Gtk.Label(label=f"Changed: {changed}", wrap=True, xalign=0, css_classes=["dim-label"]))
+        for message, items in sorted(grouped.items(), key=lambda kv: -len(kv[1]))[:40]:
+            box.append(Gtk.Label(label=f"• {message} ({len(items)}×)\n  {items[0].why}", wrap=True, xalign=0,
+                                 max_width_chars=70))
+        if len(grouped) > 40:
+            box.append(Gtk.Label(label=f"… {len(grouped) - 40} more kinds", xalign=0))
+        scroller = Gtk.ScrolledWindow(child=box, min_content_height=min(400, 60 + 50 * len(grouped)),
+                                      propagate_natural_height=True)
+        dialog = Adw.AlertDialog(heading=heading, body="te_lint's dangerous checks on what installing this build "
+                                                       "would add to the running policy.")
+        dialog.set_body_use_markup(False)
+        dialog.set_extra_child(scroller)
+        dialog.add_response("close", "Close")
+        dialog.present(self.get_root())
+        return False
 
     # -- install (privileged, not active yet) -----------------------------------
 

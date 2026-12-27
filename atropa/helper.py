@@ -75,6 +75,7 @@ WRITE_FILES = frozenset(
     {
         "/.autorelabel",
         "/etc/atropa/plugins-enabled.json",
+        "/etc/atropa/store-managed.conf",
         "/etc/conf.d/snapper",
         "/etc/default/grub",
         "/etc/fail2ban/jail.d/sshd.local",
@@ -125,6 +126,8 @@ ASK_WRITE_FILES = frozenset(
         "/etc/selinux/config",
         "/etc/ssh/sshd_config",
         "/etc/sysctl.d/99-atropa-hardening.conf",
+        # Turning store mode off re-enables module installs from Atropa.
+        "/etc/atropa/store-managed.conf",
     }
 )
 ASK_WRITE_DIRS = ("/etc/apparmor.d/",)
@@ -741,7 +744,12 @@ def _semodule(args):
         return ASK, ["-i", *paths]
     if len(args) == 2 and args[0] == "-r":
         return ASK, ["-r", _value(args[1], _MODULE_RE, "module name")]
-    raise Refused("semodule only lists, installs .pp files or removes a module")
+    # Removing modules in one transaction, effective at the next boot or
+    # policy rebuild (-n: don't reload) - clearing foreign modules from a
+    # store managed by other tooling.
+    if len(args) >= 3 and args[0] == "-n" and len(args) % 2 == 1 and all(a == "-r" for a in args[1::2]):
+        return ASK, ["-n", *(part for name in args[2::2] for part in ("-r", _value(name, _MODULE_RE, "module name")))]
+    raise Refused("semodule only lists, installs .pp files or removes modules")
 
 
 def _setsebool(args):

@@ -20,7 +20,7 @@ gi.require_version("Adw", "1")
 
 from gi.repository import Adw, Gio, Gtk  # noqa: E402
 
-from atropa.backend import selinux, te_lint
+from atropa.backend import policy_source, selinux, te_lint
 from atropa.ui import selinux_lint
 from atropa.ui.pages import BasePage, esc
 from atropa.ui.selinux_module_view import ModuleView
@@ -95,6 +95,16 @@ class SelinuxLoadPage(BasePage):
         self.loaded_group.add(self.loaded_expander)
         self._loaded_rows: list = []
         self._loaded: set[str] | None = None  # semodule -l's names, once checked
+        # Loaded modules the running policy's source tree doesn't install - what
+        # a store install refuses to install over. Shown once the list is checked.
+        self.foreign_row = Adw.ActionRow(title="Foreign modules", visible=False)
+        self.foreign_row.set_subtitle_lines(4)
+        self.foreign_btn = Gtk.Button(label="Remove for Next Boot", valign=Gtk.Align.CENTER,
+                                      css_classes=["destructive-action"])
+        self.foreign_btn.connect("clicked", self._on_remove_foreign)
+        self.foreign_row.add_suffix(self.foreign_btn)
+        self.loaded_group.add(self.foreign_row)
+        self._foreign: tuple[str, list[str]] | None = None  # (tree root, names)
         self._installed_rows: list = []
         self._pending_rows: list = []
 
@@ -249,6 +259,7 @@ class SelinuxLoadPage(BasePage):
         self.run_async(lambda: selinux.approved_module_files(loaded), self._on_approved_loaded)
         self.run_async(lambda: selinux.list_pending_modules(loaded), self._on_pending_loaded)
         self.loaded_expander.set_subtitle(f"{len(result)} module(s)")
+        self.run_async(lambda: self._find_foreign(loaded), self._on_foreign_found)
         for name in result:
             row = Adw.ActionRow(title=esc(name))
             remove = Gtk.Button(icon_name="user-trash-symbolic", valign=Gtk.Align.CENTER, css_classes=["flat"],
@@ -258,6 +269,47 @@ class SelinuxLoadPage(BasePage):
             self.loaded_expander.add_row(row)
             self._loaded_rows.append(row)
         return False
+
+    # -- foreign modules ---------------------------------------------------------
+
+    @staticmethod
+    def _find_foreign(loaded: set[str]):
+        source = policy_source.find_source()
+        if source.kind != "tree":
+            return None  # only a tree has a modules.conf to tell its modules from others
+        try:
+            return source.root, selinux.foreign_modules(source.root, loaded)
+        except ValueError:
+            return None
+
+    def _on_foreign_found(self, result, error) -> bool:
+        self._foreign = None if error else result
+        if not self._foreign or not self._foreign[1]:
+            self.foreign_row.set_visible(bool(self._foreign))
+            if self._foreign:
+                self.foreign_row.set_title("No foreign modules")
+                self.foreign_row.set_subtitle(esc(f"Every loaded module comes from {self._foreign[0]}"))
+                self.foreign_btn.set_visible(False)
+            return False
+        root, names = self._foreign
+        self.foreign_row.set_visible(True)
+        self.foreign_btn.set_visible(True)
+        self.foreign_row.set_title(f"{len(names)} foreign module(s)")
+        self.foreign_row.set_subtitle(esc(f"Loaded, but not from {root}: {', '.join(names)}"))
+        return False
+
+    def _on_remove_foreign(self, _btn) -> None:
+        if not self._foreign or not self._foreign[1]:
+            return
+        root, names = self._foreign
+        self.confirm(
+            f"Remove {len(names)} foreign module(s)?",
+            f"Removes {', '.join(names)} from the policy store in one transaction. They stay loaded until the next "
+            "boot or the next policy rebuild (a boolean change made here included). Your tree's own modules are "
+            "never touched - the list is checked again before anything runs. Back up the store first if you can.",
+            "Remove for Next Boot",
+            lambda: self.run_action(lambda: selinux.remove_foreign_modules(names, root), self.handle_command_result),
+        )
 
     # -- files -------------------------------------------------------------------
 

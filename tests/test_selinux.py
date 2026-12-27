@@ -1502,3 +1502,47 @@ def test_unreadable_booleans_say_so_instead_of_an_empty_list(fake_run, fake_whic
     fake_run.set_response(["getsebool", "-a"], stdout="abrt_anon_write --> off\nssh_sysadm_login --> on\n")
     result = selinux.list_booleans()
     assert [b.name for b in result] == ["abrt_anon_write", "ssh_sysadm_login"] and result.unreadable == 1
+
+
+# -- managed store mode and foreign modules ----------------------------------
+
+def test_the_system_store_mode_file_makes_the_store_managed(store_marker):
+    assert selinux.store_marker() is None and not selinux.system_store_mode()
+    selinux.SYSTEM_STORE_MODE.write_text("enabled=no\n")
+    assert selinux.store_marker() is None
+    selinux.SYSTEM_STORE_MODE.write_text("# x\nenabled=yes\n")
+    assert selinux.store_marker() == selinux.SYSTEM_STORE_MODE and selinux.user_store_marker() is None
+    store_marker.write_text("")  # the tooling's own marker wins, and the switch can't clear it
+    assert selinux.user_store_marker() == store_marker
+
+
+def test_setting_store_mode_writes_the_root_file(fake_run):
+    selinux.set_system_store_mode(True)
+    tee = next(c for c in fake_run.calls if "tee" in c)
+    assert tee[-1] == str(selinux.SYSTEM_STORE_MODE)
+    assert "enabled=yes" in fake_run.inputs[fake_run.calls.index(tee)]
+
+
+def _tree_with_modules(tmp_path):
+    (tmp_path / "policy").mkdir()
+    (tmp_path / "policy/modules.conf").write_text("# c\nssh = module\napache = module\nfoo = off\n")
+    return str(tmp_path)
+
+
+def test_foreign_modules_are_loaded_ones_the_tree_doesnt_install(tmp_path):
+    root = _tree_with_modules(tmp_path)
+    assert selinux.tree_module_names(root) == {"base", "ssh", "apache"}
+    assert selinux.foreign_modules(root, {"base", "ssh", "apache", "atropa_noise_x", "foo"}) == ["atropa_noise_x", "foo"]
+    with pytest.raises(ValueError, match="modules.conf"):
+        selinux.foreign_modules(str(tmp_path / "nowhere"), set())
+
+
+def test_removing_foreign_modules_rechecks_and_never_touches_the_trees(tmp_path, fake_run, fake_which):
+    root = _tree_with_modules(tmp_path)
+    fake_which.add("semodule")
+    fake_run.set_response(["pkexec", "semodule", "-l"], stdout="base\nssh\napache\nmine\nother\n")
+    with pytest.raises(ValueError, match="ssh"):
+        selinux.remove_foreign_modules(["mine", "ssh"], root)
+    assert not any("-n" in c for c in fake_run.calls)
+    selinux.remove_foreign_modules(["other", "mine"], root)
+    assert fake_run.last_call() == ["pkexec", "semodule", "-n", "-r", "mine", "-r", "other"]

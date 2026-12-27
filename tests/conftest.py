@@ -271,4 +271,5 @@ def store_marker(monkeypatch, tmp_path):
         _REAL_STORE_MARKER_CANDIDATES = selinux.store_marker_candidates
     marker = tmp_path / "store-synced"
     monkeypatch.setattr(selinux, "store_marker_candidates", lambda: [marker])
+    monkeypatch.setattr(selinux, "SYSTEM_STORE_MODE", tmp_path / "store-managed.conf")
     return marker

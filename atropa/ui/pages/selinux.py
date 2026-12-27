@@ -10,7 +10,7 @@ gi.require_version("Adw", "1")
 
 from gi.repository import Adw, Gtk  # noqa: E402
 
-from atropa.backend import selinux
+from atropa.backend import privilege, selinux
 from atropa.ui.pages import BasePage, esc
 
 
@@ -51,6 +51,29 @@ class SelinuxPage(BasePage):
         relabel_row.add_suffix(relabel_btn)
         status_group.add(relabel_row)
 
+        # --- managed store mode ----------------------------------------------
+        # Locked like enforcing mode, but unlocking asks for the password too:
+        # turning it off re-enables module installs from Atropa. Flipping it
+        # writes a root-owned file through the helper's ask tier (password
+        # again), and the switch locks itself afterwards.
+        store_group = self.add_group("Policy store")
+        self.store_row = Adw.ActionRow(
+            title="Managed store mode",
+            subtitle="When on, Atropa installs no modules and doesn't run Build Policy's install - policy changes "
+                     "go through the tooling that manages the store. Applies to every account.")
+        self.store_row.set_subtitle_lines(4)
+        self.store_lock_btn = Gtk.Button(valign=Gtk.Align.CENTER, css_classes=["flat"],
+                                         icon_name="changes-prevent-symbolic",
+                                         tooltip_text="Unlock to change it - asks for your password")
+        self.store_lock_btn.connect("clicked", self._on_store_lock_clicked)
+        self.store_toggle = Gtk.Switch(valign=Gtk.Align.CENTER, sensitive=False)
+        self.store_toggle.connect("state-set", self._on_store_toggle)
+        self.store_row.add_suffix(self.store_lock_btn)
+        self.store_row.add_suffix(self.store_toggle)
+        store_group.add(self.store_row)
+        self._store_unlocked = False
+        self._store_forced_by = None  # the policy tooling's own marker: the switch can't turn that off
+
         # --- denials: their own page now ------------------------------------
         denials_group = self.add_group("Denials")
         denials_row = Adw.ActionRow(
@@ -88,7 +111,67 @@ class SelinuxPage(BasePage):
 
     def refresh(self) -> None:
         self.run_async(selinux.get_status, self._on_status_loaded)
+        self.run_async(lambda: (selinux.system_store_mode(), selinux.user_store_marker()), self._on_store_loaded)
         self._load_booleans()
+
+    # -- managed store mode ------------------------------------------------------
+
+    def _store_lock(self) -> None:
+        self._store_unlocked = False
+        self.store_lock_btn.set_icon_name("changes-prevent-symbolic")
+        self.store_toggle.set_sensitive(False)
+
+    def _on_store_loaded(self, result, error) -> bool:
+        if error:
+            self.store_row.set_subtitle(esc(f"Couldn't read the store mode: {error}"))
+            return False
+        system_on, marker = result
+        self._store_forced_by = marker
+        self._suppress_signals = True
+        self.store_toggle.set_active(system_on or marker is not None)
+        self._suppress_signals = False
+        self._store_lock()
+        self.store_lock_btn.set_sensitive(marker is None)
+        if marker is not None:
+            self.store_row.set_subtitle(esc(
+                f"On: {marker} marks this store as managed by your policy tooling, which only it can remove. "
+                "Atropa installs no modules and doesn't run Build Policy's install."))
+        return False
+
+    def _on_store_lock_clicked(self, _btn: Gtk.Button) -> None:
+        if self._store_unlocked:
+            self._store_lock()
+            return
+
+        def done(result, error) -> bool:
+            if error or not result.ok:
+                self.notify("Not unlocked: the password wasn't given", is_error=True)
+                return False
+            self._store_unlocked = True
+            self.store_lock_btn.set_icon_name("changes-allow-symbolic")
+            self.store_toggle.set_sensitive(True)
+            return False
+
+        self.run_action(privilege.authenticate, done)
+
+    def _on_store_toggle(self, switch: Gtk.Switch, state: bool) -> bool:
+        if self._suppress_signals or not self._store_unlocked:
+            return False
+        if state:
+            confirm = ("Turn on managed store mode?",
+                       "Atropa stops installing modules and running Build Policy's install, for every account. "
+                       "Policy changes then go through the tooling that manages the store.", "Turn On")
+        else:
+            confirm = ("Turn off managed store mode?",
+                       "Atropa can install modules again. On a store managed by other tooling, a module installed "
+                       "here is foreign to it, and its next install refuses until the module is removed.", "Turn Off")
+
+        def done(result, error):
+            self._store_lock()
+            self.handle_command_result(result, error, success_message="Store mode changed")
+
+        return self.apply_switch(switch, state, lambda: selinux.set_system_store_mode(state), confirm=confirm,
+                                 on_done=done)
 
     def _on_open_denials(self, _btn: Gtk.Button) -> None:
         window = self.get_root()
