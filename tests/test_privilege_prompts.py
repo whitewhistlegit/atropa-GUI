@@ -83,3 +83,22 @@ def test_commands_that_arent_prompts_are_never_tracked(tmp_path):
     assert privilege.waiting_prompts() == 0 and privilege.cancel_prompts() == 0
     thread.join(5)
     assert box["result"].returncode == 0
+
+
+def test_a_prompt_that_cant_be_signalled_isnt_waiting(fake_pkexec, monkeypatch):
+    """Authenticated: pkexec runs as root, signal 0 gets EPERM - no banner, nothing to cancel."""
+    thread, box = _run_in_thread([fake_pkexec, "true"])
+    assert _wait_until(lambda: privilege.waiting_prompts() == 1)
+    real_kill = privilege.os.kill
+
+    def as_root(pid, sig):
+        if sig == 0:
+            raise PermissionError(1, "Operation not permitted")
+        return real_kill(pid, sig)
+
+    monkeypatch.setattr(privilege.os, "kill", as_root)
+    assert privilege.waiting_prompts() == 0 and privilege.cancel_prompts() == 0
+    monkeypatch.setattr(privilege.os, "kill", real_kill)
+    assert privilege.cancel_prompts() == 1
+    thread.join(5)
+    assert box["result"].returncode == privilege.CANCELLED_RETURNCODE

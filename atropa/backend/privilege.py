@@ -154,11 +154,15 @@ def _command_env() -> dict[str, str]:
 
 # -- password prompts in flight ------------------------------------------------
 #
-# A pkexec waiting for a password is still the user's process (real uid),
-# so it may be signalled; once authenticated it execs the command as root
-# and can't be. /proc/<pid>/comm tells the two apart: "pkexec" until the
-# exec. A prompt nobody answers (no polkit agent, a dialog behind another
-# window) used to hang its page until the command's own timeout.
+# A pkexec waiting for a password still has the user's real uid, so it may
+# be signalled; once authenticated it sets every uid to root and execs the
+# command, and can't be. Signal 0 tells the two apart - the same permission
+# check the real SIGTERM faces, so the test and the action can't disagree.
+# (Reading /proc/<pid>/comm instead failed for a confined staff user: the
+# policy moves pkexec to policykit_pkexec_t, whose /proc entries staff_t
+# can't read but may signal.) A prompt nobody answers (no polkit agent, a
+# dialog behind another window) used to hang its page until the command's
+# own timeout.
 
 AUTH_TIMEOUT = 120  # seconds a password prompt may wait before it's cancelled
 
@@ -174,13 +178,13 @@ CANCELLED_RETURNCODE = 126
 
 
 def _waiting_for_password(proc: subprocess.Popen) -> bool:
-    if proc.poll() is not None:
+    if proc.poll() is not None:  # first: an unreaped zombie would answer signal 0 too
         return False
     try:
-        with open(f"/proc/{proc.pid}/comm", encoding="utf-8") as f:
-            return f.read().strip() == "pkexec"
-    except OSError:
+        os.kill(proc.pid, 0)
+    except OSError:  # EPERM: authenticated and running as root; ESRCH: gone
         return False
+    return True
 
 
 def _track(proc: subprocess.Popen, argv: list[str]) -> None:
@@ -213,7 +217,7 @@ def _cancel(proc: subprocess.Popen, reason: str) -> bool:
     proc.atropa_cancelled = reason  # type: ignore[attr-defined]
     try:
         proc.terminate()
-    except (ProcessLookupError, PermissionError):
+    except PermissionError:
         # Answered in between: it exec'd the command as root (or exited).
         proc.atropa_cancelled = ""  # type: ignore[attr-defined]
         return False

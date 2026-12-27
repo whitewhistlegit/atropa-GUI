@@ -9,7 +9,7 @@ design specs, kept for the reasoning behind decisions - is in
 code, this file is.
 
 Size: **about 27,000 lines of Python - 46 backend modules, 34 pages plus
-the plugin page, and the root helper - and a 1,721-test pytest suite
+the plugin page, and the root helper - and a 1,722-test pytest suite
 (about 15,400 lines).**
 
 **Contents:** 1. Architecture · 2. Module reference (2a Core, 2b Security,
@@ -86,8 +86,11 @@ wrapper around a `subprocess` call (via `privilege.py`), returning either a
 
 **A password prompt can be cancelled.** Every pkexec Atropa starts is
 tracked while it waits for the password: until the user authenticates it
-is still their process (`/proc/<pid>/comm` reads `pkexec`), so it may be
-signalled; afterwards it runs as root and isn't touched. Once one has
+keeps their real uid, so it may be signalled - Atropa tests that with
+signal 0, the same check the real SIGTERM faces; afterwards it runs as
+root and isn't touched. (Not `/proc/<pid>/comm`: under a confined staff
+user pkexec runs as policykit_pkexec_t, whose /proc entries staff_t can't
+read but may signal.) Once one has
 waited two seconds the main window shows a banner with Cancel
 (`privilege.cancel_prompts()`), and one nobody answers within
 `AUTH_TIMEOUT` (two minutes - no polkit agent, a dialog behind another
@@ -1752,7 +1755,7 @@ Pages that need fresh data have their own Refresh/Re-scan button.
 
 ## 4. Testing
 
-**The suite**: `tests/`, 1,721 tests in 58 files - one `test_<module>.py`
+**The suite**: `tests/`, 1,722 tests in 58 files - one `test_<module>.py`
 per backend module plus the helper (`test_helper.py`,
 `test_helper_backups.py`, `test_helper_shapes.py`), `test_resources.py`,
 `test_stock_configs.py`, `test_te_lint.py` and the GTK smoke test - run with
