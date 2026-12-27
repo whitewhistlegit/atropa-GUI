@@ -1540,7 +1540,8 @@ def test_foreign_modules_are_loaded_ones_the_tree_doesnt_install(tmp_path):
 def test_removing_foreign_modules_rechecks_and_never_touches_the_trees(tmp_path, fake_run, fake_which):
     root = _tree_with_modules(tmp_path)
     fake_which.add("semodule")
-    fake_run.set_response(["pkexec", "semodule", "-l"], stdout="base\nssh\napache\nmine\nother\n")
+    fake_run.set_response(["pkexec", "semodule", "--list-modules=full"],
+                          stdout="100 base pp\n400 ssh pp\n400 apache pp\n400 mine pp\n400 other pp\n")
     with pytest.raises(ValueError, match="ssh"):
         selinux.remove_foreign_modules(["mine", "ssh"], root)
     assert not any("-n" in c for c in fake_run.calls)
@@ -1571,3 +1572,23 @@ def test_removing_a_module_on_a_managed_store_waits_for_the_next_boot(fake_run, 
     store_marker.write_text("")
     selinux.remove_semodule("mymod")
     assert fake_run.last_call() == ["pkexec", "semodule", "-n", "-r", "mymod"]
+
+
+def test_module_priorities_from_the_full_listing(fake_run, fake_which):
+    fake_which.add("semodule")
+    fake_run.set_response(["pkexec", "semodule", "--list-modules=full"],
+                          stdout="100 base          pp\n400 mine          pp\n100 mine          pp\n"
+                                 "100 old           pp disabled\n")
+    assert selinux.list_semodule_priorities() == {"base": [100], "mine": [400, 100]}
+    fake_run.set_response(["pkexec", "semodule", "--list-modules=full"], returncode=126, stderr="dismissed")
+    with pytest.raises(RuntimeError):
+        selinux.list_semodule_priorities()
+
+
+def test_a_foreign_module_not_at_priority_400_isnt_removed(tmp_path, fake_run, fake_which):
+    root = _tree_with_modules(tmp_path)
+    fake_which.add("semodule")
+    fake_run.set_response(["pkexec", "semodule", "--list-modules=full"], stdout="400 ssh pp\n100 vendor pp\n")
+    with pytest.raises(ValueError, match="priority 400"):
+        selinux.remove_foreign_modules(["vendor"], root)
+    assert not any("-n" in c for c in fake_run.calls)

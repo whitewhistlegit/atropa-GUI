@@ -612,3 +612,22 @@ def test_semodule_removes_several_modules_in_one_no_reload_transaction():
 
 def test_turning_store_mode_off_asks_for_the_password_every_time():
     assert helper.needs_fresh_auth(["tee", "/etc/atropa/store-managed.conf"])
+
+
+def test_managed_store_mode_is_enforced_by_the_helper_itself(helper_store_mode, tmp_path):
+    pp = tmp_path / "m.pp"
+    pp.write_bytes(b"x")
+    assert helper.validate_command(["semodule", "-i", str(pp)])[0] == helper.ASK
+    helper_store_mode.write_text("enabled=yes\n")
+    with pytest.raises(helper.Refused, match="managed store mode"):
+        helper.validate_command(["semodule", "-i", str(pp)])
+    with pytest.raises(helper.Refused, match="managed store mode"):
+        helper.validate_command(["make", "-C", str(tmp_path), "install", "load"])
+    # Removing stays possible: clearing foreign modules is how a managed store recovers.
+    assert helper.validate_command(["semodule", "-n", "-r", "foo"])[0] == helper.ASK
+    helper_store_mode.write_text("enabled=no\n")
+    assert helper.validate_command(["semodule", "-i", str(pp)])[0] == helper.ASK
+
+
+def test_semodule_lists_every_priority_read_only():
+    assert helper.validate_command(["semodule", "--list-modules=full"]) == (helper.KEEP, ["--list-modules=full"])

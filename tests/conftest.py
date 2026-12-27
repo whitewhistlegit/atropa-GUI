@@ -273,3 +273,13 @@ def store_marker(monkeypatch, tmp_path):
     monkeypatch.setattr(selinux, "store_marker_candidates", lambda: [marker])
     monkeypatch.setattr(selinux, "SYSTEM_STORE_MODE", tmp_path / "store-managed.conf")
     return marker
+
+
+@pytest.fixture(autouse=True)
+def helper_store_mode(monkeypatch, tmp_path):
+    """The helper reads /etc/atropa/store-managed.conf: point it under tmp_path, absent unless a test writes it."""
+    from atropa import helper
+
+    path = tmp_path / "helper-store-managed.conf"
+    monkeypatch.setattr(helper, "STORE_MODE_FILE", str(path))
+    return path

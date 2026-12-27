@@ -160,6 +160,32 @@ def foreign_modules(tree_root: str, loaded: set[str] | None = None) -> list[str]
     return sorted(installed - tree)
 
 
+# semodule -i and -r act at this priority unless told otherwise (-X).
+DEFAULT_PRIORITY = 400
+
+
+def list_semodule_priorities() -> dict[str, list[int]]:
+    """
+    {module: [priorities it's installed at, highest first]} for enabled
+    modules, from `semodule --list-modules=full` (root). The same name can
+    sit at several priorities; only the highest is in the policy, and
+    `semodule -r` without -X removes only the priority-400 copy. Raises
+    when the listing fails, rather than reporting nothing installed.
+    """
+    if not shutil.which("semodule"):
+        return {}
+    result = run_privileged(["semodule", "--list-modules=full"])
+    if not result.ok:
+        raise RuntimeError(result.stderr.strip() or "semodule --list-modules=full failed")
+    found: dict[str, list[int]] = {}
+    for line in result.stdout.splitlines():
+        fields = line.split()
+        if len(fields) < 2 or not fields[0].isdigit() or "disabled" in fields[2:]:
+            continue
+        found.setdefault(fields[1], []).append(int(fields[0]))
+    return {name: sorted(prios, reverse=True) for name, prios in found.items()}
+
+
 def remove_foreign_modules(names: list[str], tree_root: str) -> CommandResult:
     """
     Remove foreign modules in one semodule transaction with -n: out of the
@@ -169,10 +195,16 @@ def remove_foreign_modules(names: list[str], tree_root: str) -> CommandResult:
     """
     if not names:
         raise ValueError("No modules to remove")
-    current = set(foreign_modules(tree_root))
+    priorities = list_semodule_priorities()
+    current = set(foreign_modules(tree_root, set(priorities)))
     refused = sorted(set(names) - current)
     if refused:
         raise ValueError(f"Not foreign to {tree_root} (or no longer installed): {', '.join(refused)}")
+    elsewhere = sorted(n for n in names if DEFAULT_PRIORITY not in priorities.get(n, []))
+    if elsewhere:
+        # semodule -r without -X would fail the whole transaction on these.
+        raise ValueError(f"Not installed at priority {DEFAULT_PRIORITY}, so semodule -r can't remove them here: "
+                         f"{', '.join(elsewhere)}")
     for name in names:
         _validate_module_name(name)
     argv = ["semodule", "-n"]
