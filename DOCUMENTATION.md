@@ -9,7 +9,7 @@ design specs, kept for the reasoning behind decisions - is in
 code, this file is.
 
 Size: **about 27,000 lines of Python - 47 backend modules, 34 pages plus
-the plugin page, and the root helper - and a 1,749-test pytest suite
+the plugin page, and the root helper - and a 1,751-test pytest suite
 (about 15,400 lines).**
 
 **Contents:** 1. Architecture · 2. Module reference (2a Core, 2b Security,
@@ -1392,7 +1392,11 @@ te_lint's four hard-coded names: the members of `SENSITIVE_ATTRIBUTES`
 setfiles_t and load_policy_t among them) are read with `seinfo -a ATTR
 -x`, and an added `allow S X:process transition` (what grants entry) or
 `type_transition S T:process X` (what makes it automatic) into one is
-dangerous (`privileged_entries()`). New ways into roles are listed too
+dangerous (`privileged_entries()`). The binary policy keeps attribute
+targets (`allow staff_sudo_t userdomain:process transition`), so an allow
+target that isn't itself in the set is expanded against the build and
+flagged when its members include a privileged domain, which the finding
+names. New ways into roles are listed too
 (`role_changes()`): added role allows and role transitions, users gaining
 roles, and roles gaining a privileged domain.
 A type the build makes permissive - the widest change a build can add -
@@ -1834,7 +1838,7 @@ Pages that need fresh data have their own Refresh/Re-scan button.
 
 ## 4. Testing
 
-**The suite**: `tests/`, 1,749 tests in 59 files - one `test_<module>.py`
+**The suite**: `tests/`, 1,751 tests in 59 files - one `test_<module>.py`
 per backend module plus the helper (`test_helper.py`,
 `test_helper_backups.py`, `test_helper_shapes.py`), `test_resources.py`,
 `test_stock_configs.py`, `test_te_lint.py` and the GTK smoke test - run with

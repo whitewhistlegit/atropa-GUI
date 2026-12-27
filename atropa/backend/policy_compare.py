@@ -170,27 +170,52 @@ def _sensitive_types(policy: str) -> set[str] | None:
     for attribute in SENSITIVE_ATTRIBUTES:
         lines: list[str] = []
         result = run_unprivileged_streaming(_nice(["seinfo", "-a", attribute, "-x", policy]), lines.append, timeout=300)
-        text = "\n".join(lines)
-        if not result.ok and "attribute" not in text.lower():
+        if not result.ok:  # seinfo: rc 0 and "Type Attributes: 0" for an absent attribute, rc 1 for a failure
             return None
-        found |= attribute_members(text)
+        found |= attribute_members("\n".join(lines))
     return found
 
 
-def privileged_entries(rules: list[str], transitions: list[str], sensitive: set[str]) -> list:
+def _attribute_expander(policy: str):
+    """members(name): the types an attribute stands for in `policy` (empty for a plain type), cached."""
+    cache: dict[str, set[str]] = {}
+
+    def members(name: str) -> set[str]:
+        if name not in cache:
+            lines: list[str] = []
+            result = run_unprivileged_streaming(_nice(["seinfo", "-a", name, "-x", policy]), lines.append, timeout=300)
+            cache[name] = attribute_members("\n".join(lines)) if result.ok else set()
+        return cache[name]
+
+    return members
+
+
+def privileged_entries(rules: list[str], transitions: list[str], sensitive: set[str], expand=None) -> list:
     """
     Dangerous findings for added rules that let processes enter a privileged
     domain: `allow S X:process transition` (what grants entry) and
-    `type_transition S T:process X` (what makes it automatic), X in `sensitive`.
+    `type_transition S T:process X` (what makes it automatic), X in
+    `sensitive`. The binary policy keeps attribute targets (`allow
+    staff_sudo_t userdomain:process transition`), so an allow target that
+    isn't itself in the set is expanded with `expand(name)` and flagged when
+    its members include a privileged domain. A type_transition's new type is
+    always a concrete type.
     """
+    why = "Entering it is entering unconfined access or a power like loading policy or switching enforcement."
     found = []
     for rule in rules:
         m = re.match(r"allow\s+(\S+)\s+(\S+)\s*:\s*process\s+(\{[^}]*\}|\S+);", rule)
-        if m and m.group(2) in sensitive and "transition" in m.group(3).strip("{}").split():
+        if not m or "transition" not in m.group(3).strip("{}").split():
+            continue
+        source, target = m.group(1), m.group(2)
+        if target in sensitive:
             found.append(te_lint.Finding("to_privileged", te_lint.DANGEROUS,
-                                         f"{m.group(1)} may enter the privileged domain {m.group(2)}",
-                                         "Entering it is entering unconfined access or a power like loading policy "
-                                         "or switching enforcement.", 0))
+                                         f"{source} may enter the privileged domain {target}", why, 0))
+        elif expand is not None and (hit := sorted(expand(target) & sensitive)):
+            shown = ", ".join(hit[:6]) + (" …" if len(hit) > 6 else "")
+            found.append(te_lint.Finding("to_privileged", te_lint.DANGEROUS,
+                                         f"{source} may enter {target}, which includes privileged domains: {shown}",
+                                         why, 0))
     for rule in transitions:
         m = re.match(r"type_transition\s+(\S+)\s+(\S+)\s*:\s*process\s+(\S+);", rule)
         if m and m.group(3) in sensitive:
@@ -207,7 +232,7 @@ def role_changes(sediff_text: str, sensitive: set[str] | None = None) -> list[st
     gaining a privileged domain (one in `sensitive`) - how a confined user
     reaches an admin domain as much as type transitions are. Listed, not linted.
     """
-    out, section, user, role = [], "", "", ""
+    out, section, user, role, in_roles = [], "", "", "", False
     for line in sediff_text.splitlines():
         header = _HEADER.match(line.strip())
         if header:
@@ -223,10 +248,12 @@ def role_changes(sediff_text: str, sensitive: set[str] | None = None) -> list[st
                 out.append(f"role {role} gains the privileged domain {stripped[2:].strip()}")
         elif section == "users":
             if stripped.startswith("* "):
-                user = stripped[2:].split()[0]
+                user, in_roles = stripped[2:].split()[0], False
+            elif stripped.endswith(":") and user:
+                in_roles = stripped == "Roles:"  # not "Default level:" / "Range:" (MCS/MLS)
             elif stripped.startswith("+ ") and line.startswith("      + "):
                 out.append(f"new user {stripped[2:].strip()}")
-            elif stripped.startswith("+ ") and user:
+            elif stripped.startswith("+ ") and user and in_roles:
                 out.append(f"user {user} gains role {stripped[2:].strip()}")
     return out
 
@@ -294,16 +321,17 @@ def compare_build(tree_root: str, on_line: Callable[[str], None], running: str =
         on_line(f"Comparing with {running} (sediff - this takes a while)…")
         lines: list[str] = []
         result = run_unprivileged_streaming(_nice(["sediff", running, expanded]), lines.append, timeout=1800)
-    text = "\n".join(lines)
-    counts = section_counts(text)
-    if result.returncode not in (0, 1) or (result.returncode == 1 and not counts):
-        return Comparison(False, _last(result, "sediff failed"))  # 1 is "they differ"; anything else failed
-    added = added_allow_rules(text)
-    transitions = added_transitions(text)
-    linted = added + transitions
-    findings = ([f for f in te_lint.lint("\n".join(linted) + "\n") if f.severity == te_lint.DANGEROUS]
-                if linted else [])
-    findings += privileged_entries(added, transitions, sensitive)
+        text = "\n".join(lines)
+        counts = section_counts(text)
+        if result.returncode not in (0, 1) or (result.returncode == 1 and not counts):
+            return Comparison(False, _last(result, "sediff failed"))  # 1 is "they differ"; anything else failed
+        added = added_allow_rules(text)
+        transitions = added_transitions(text)
+        linted = added + transitions
+        findings = ([f for f in te_lint.lint("\n".join(linted) + "\n") if f.severity == te_lint.DANGEROUS]
+                    if linted else [])
+        # Attribute targets are expanded against the build while it still exists.
+        findings += privileged_entries(added, transitions, sensitive, _attribute_expander(expanded))
     roles = role_changes(text, sensitive)
     permissive = sorted(built_permissive - running_permissive)
     on_line(f"{len(added)} allow rule(s) and {len(transitions)} type transition(s) added, "

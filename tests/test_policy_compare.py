@@ -199,3 +199,28 @@ Role_transition Rules (1 Added, 0 Removed, 0 Modified)
         "allow staff_r sysadm_r;",
         "role_transition staff_r atropa_helper_exec_t:process sysadm_r;",
     ]
+
+
+def test_an_attribute_target_with_privileged_members_is_flagged():
+    sensitive = {"sysadm_t", "unconfined_t"}
+    groups = {"userdomain": {"user_t", "sysadm_t", "unconfined_t"}, "plain_domains": {"user_t"}}
+    rules = ["allow staff_sudo_t userdomain:process { signal transition };",
+             "allow foo_t plain_domains:process transition;"]
+    found = [f.message for f in policy_compare.privileged_entries(rules, [], sensitive, lambda n: groups.get(n, set()))]
+    assert found == ["staff_sudo_t may enter userdomain, which includes privileged domains: sysadm_t, unconfined_t"]
+
+
+def test_a_modified_users_level_and_range_arent_roles():
+    text = """Users (0 Added, 0 Removed, 1 Modified)
+   Modified Users: 1
+      * staff_u (1 Added roles, Modified default level, Modified range)
+          Roles:
+          + sysadm_r
+          Default level:
+          + s0
+          - s0:c0
+          Range:
+          + s0 - s0:c0.c1023
+          - s0
+"""
+    assert policy_compare.role_changes(text) == ["user staff_u gains role sysadm_r"]
