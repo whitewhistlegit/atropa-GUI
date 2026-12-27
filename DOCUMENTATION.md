@@ -9,7 +9,7 @@ design specs, kept for the reasoning behind decisions - is in
 code, this file is.
 
 Size: **about 27,000 lines of Python - 47 backend modules, 34 pages plus
-the plugin page, and the root helper - and a 1,737-test pytest suite
+the plugin page, and the root helper - and a 1,741-test pytest suite
 (about 15,400 lines).**
 
 **Contents:** 1. Architecture · 2. Module reference (2a Core, 2b Security,
@@ -996,8 +996,20 @@ files labeled with the removed modules' types become `unlabeled_t` after
 the next boot. On a store-managed system the Modules page's plain Remove
 uses `semodule -n -r` too, instead of a live reload.
 
-Store mode is an accident guard enforced in the app, not a security
-control: the root helper doesn't consult it.
+The root helper enforces store mode too: while
+`/etc/atropa/store-managed.conf` says `enabled=yes` it refuses `semodule
+-i` and `make install load` (`helper.STORE_MODE_FILE`), so the setting
+holds for anything that goes through the helper. Removals stay allowed -
+clearing foreign modules is how a managed store recovers. Running
+semodule directly as root bypasses it, as it bypasses the helper; the
+per-user marker isn't visible to the helper (its HOME is root's).
+
+Check reads `semodule --list-modules=full` (`list_semodule_priorities()`),
+so every loaded module shows its priorities. A foreign module is only
+offered for removal when it has a priority-400 copy - what `semodule -r`
+removes without -X; one at another priority alone would fail the whole
+transaction and is listed as not removable here, and one that also has a
+lower copy is flagged, since removing the 400 copy uncovers it.
 
 - **SELinux** (`pages/selinux.py`) - configuration only: status, enforcing mode (lock + confirm),
   relabel, restorecon, booleans, and a row that opens Denials.
@@ -1804,7 +1816,7 @@ Pages that need fresh data have their own Refresh/Re-scan button.
 
 ## 4. Testing
 
-**The suite**: `tests/`, 1,737 tests in 59 files - one `test_<module>.py`
+**The suite**: `tests/`, 1,741 tests in 59 files - one `test_<module>.py`
 per backend module plus the helper (`test_helper.py`,
 `test_helper_backups.py`, `test_helper_shapes.py`), `test_resources.py`,
 `test_stock_configs.py`, `test_te_lint.py` and the GTK smoke test - run with

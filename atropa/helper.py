@@ -587,6 +587,29 @@ def _localectl(args):
     raise Refused("localectl must be set-locale LANG=..., set-keymap or set-x11-keymap")
 
 
+# Managed store mode (the SELinux page's switch): while this says
+# enabled=yes, the helper itself refuses module installs and the policy
+# build's install - so the setting holds for anything that goes through the
+# helper, not only for the app that wrote it. (Running semodule directly as
+# root bypasses it, as it bypasses everything here.)
+STORE_MODE_FILE = "/etc/atropa/store-managed.conf"
+
+
+def _store_managed() -> bool:
+    try:
+        with open(STORE_MODE_FILE, encoding="utf-8") as f:
+            values = [line.split("=", 1)[1].strip().lower() for line in f if line.strip().startswith("enabled=")]
+    except OSError:
+        return False
+    return bool(values) and values[-1] == "yes"
+
+
+def _refuse_if_store_managed(what: str) -> None:
+    if _store_managed():
+        raise Refused(f"{what} is off: managed store mode is on ({STORE_MODE_FILE}) - "
+                      "policy changes go through the tooling that manages the store")
+
+
 def _make(args):
     # The policy build: `make install load` in a source tree. It runs that
     # tree's Makefile as root, so it is root-equivalent by design.
@@ -594,6 +617,7 @@ def _make(args):
         source = _resolved(args[1])
         if not os.path.isdir(source):
             raise Refused(f"{source} isn't a directory")
+        _refuse_if_store_managed("make install load")
         return ASK, ["-C", source, "install", "load"]
     raise Refused("make must be `-C DIR install load`")
 
@@ -736,7 +760,10 @@ def _semanage(args):
 def _semodule(args):
     if args == ["-l"]:
         return KEEP, ["-l"]
+    if args == ["--list-modules=full"]:  # every priority of every module: read-only, like -l
+        return KEEP, ["--list-modules=full"]
     if len(args) >= 2 and args[0] == "-i":
+        _refuse_if_store_managed("Installing modules")
         paths = [_resolved(path) for path in args[1:]]
         for path in paths:
             if not path.endswith(".pp") or not os.path.isfile(path):

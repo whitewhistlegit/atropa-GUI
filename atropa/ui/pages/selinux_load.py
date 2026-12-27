@@ -123,7 +123,7 @@ class SelinuxLoadPage(BasePage):
 
     def _check_loaded(self) -> None:
         self.loaded_expander.set_subtitle("Checking…")
-        self.run_async(selinux.list_semodules, self._on_modules_loaded)
+        self.run_async(selinux.list_semodule_priorities, self._on_modules_loaded)
 
     # -- the module view -------------------------------------------------------
 
@@ -257,6 +257,8 @@ class SelinuxLoadPage(BasePage):
         if error:
             self.loaded_expander.set_subtitle(esc(f"Couldn't list them: {error}"))
             return False
+        self._priorities = result  # {module: [priorities, highest first]}
+        result = sorted(result)
         self._loaded = set(result)
         loaded = self._loaded  # now the installed and pending lists can say which are loaded
         self.run_async(lambda: selinux.approved_module_files(loaded), self._on_approved_loaded)
@@ -264,11 +266,13 @@ class SelinuxLoadPage(BasePage):
         self.loaded_expander.set_subtitle(f"{len(result)} module(s)")
         self.run_async(lambda: self._find_foreign(loaded), self._on_foreign_found)
         for name in result:
-            row = Adw.ActionRow(title=esc(name))
-            remove = Gtk.Button(icon_name="user-trash-symbolic", valign=Gtk.Align.CENTER, css_classes=["flat"],
-                                tooltip_text="Remove from the policy")
-            remove.connect("clicked", self._on_remove_module, name)
-            row.add_suffix(remove)
+            prios = self._priorities.get(name, [])
+            row = Adw.ActionRow(title=esc(name), subtitle=esc("priority " + ", ".join(map(str, prios))))
+            if name != "base":
+                remove = Gtk.Button(icon_name="user-trash-symbolic", valign=Gtk.Align.CENTER, css_classes=["flat"],
+                                    tooltip_text="Remove from the policy")
+                remove.connect("clicked", self._on_remove_module, name)
+                row.add_suffix(remove)
             self.loaded_expander.add_row(row)
             self._loaded_rows.append(row)
         return False
@@ -295,17 +299,34 @@ class SelinuxLoadPage(BasePage):
                 self.foreign_btn.set_visible(False)
             return False
         root, names, checkout = self._foreign
+        prios = getattr(self, "_priorities", {})
+        default = selinux.DEFAULT_PRIORITY
+        self._removable = [n for n in names if default in prios.get(n, [default])]
+        stuck = [n for n in names if n not in self._removable]
+
+        def label(name: str) -> str:
+            at = prios.get(name, [])
+            return f"{name} ({', '.join(map(str, at))})" if at else name
+
         self.foreign_row.set_visible(True)
-        self.foreign_btn.set_visible(True)
+        self.foreign_btn.set_visible(bool(self._removable))
         self.foreign_row.set_title(f"{len(names)} foreign module(s)")
         where = f"{root} ({checkout})" if checkout else root
-        self.foreign_row.set_subtitle(esc(f"Loaded, but not in {where}: {', '.join(names)}"))
+        text = f"Loaded, but not in {where} - name (priorities): {', '.join(label(n) for n in names)}"
+        lower = [n for n in self._removable if len(prios.get(n, [])) > 1]
+        if lower:
+            text += (f". Also installed at a lower priority: {', '.join(lower)} - removing the {default} copy "
+                     "uncovers that one, which stays loaded")
+        if stuck:
+            text += f". Not at priority {default}, so not removable here: {', '.join(stuck)}"
+        self.foreign_row.set_subtitle(esc(text))
         return False
 
     def _on_remove_foreign(self, _btn) -> None:
-        if not self._foreign or not self._foreign[1]:
+        if not self._foreign or not getattr(self, "_removable", None):
             return
-        root, names, checkout = self._foreign
+        root, _all, checkout = self._foreign
+        names = list(self._removable)
         basis = f"{root} at {checkout}" if checkout else f"{root} (not a git checkout)"
         self.confirm(
             f"Remove {len(names)} foreign module(s)?",
