@@ -42,11 +42,13 @@ class Comparison:
     sections: dict = field(default_factory=dict)  # section name -> (added, removed, modified)
     added_rules: list = field(default_factory=list)  # "allow a b:c { p };" the build adds
     findings: list = field(default_factory=list)  # te_lint dangerous findings for added_rules
-    # Types the build makes permissive - the widest change a build can add.
-    # sediff (4.7) has no Permissive Types section: it's a "* name (... Added
-    # permissive ...)" line inside Types, so it's looked for there.
+    # Types permissive in the build but not in the running policy - the
+    # widest change a build can add. Compared with seinfo, not read from
+    # sediff: sediff marks only *modified* types ("Added permissive"), and a
+    # new module declaring `permissive newapp_t;` shows as a bare "+ newapp_t".
     permissive: list = field(default_factory=list)
     built_from: int = 0  # modules linked
+    left_out: list = field(default_factory=list)  # built .pp files modules.conf doesn't enable, not compared
 
 
 def added_allow_rules(sediff_text: str) -> list[str]:
@@ -82,21 +84,22 @@ def _normal_rule(rule: str) -> str:
     return rule.strip().rstrip(";") + ";"
 
 
-_STAR = re.compile(r"^\s*\*\s*(\S+)\s*\((.*)\)\s*$")
-
-
-def permissive_added(sediff_text: str) -> list[str]:
-    """Types the second policy makes permissive (sediff's Types section)."""
-    found, in_types = [], False
-    for line in sediff_text.splitlines():
-        header = _HEADER.match(line.strip())
-        if header:
-            in_types = header.group("name") == "Types"
+def permissive_types(seinfo_output: str) -> set[str]:
+    """Type names from `seinfo --permissive` (a "Permissive Types: N" header, then one per line)."""
+    names, listing = set(), False
+    for line in seinfo_output.splitlines():
+        if line.strip().startswith("Permissive Types:"):
+            listing = True
             continue
-        m = _STAR.match(line) if in_types else None
-        if m and re.search(r"\badded permissive\b", m.group(2), re.I):
-            found.append(m.group(1))
-    return found
+        if listing and line.strip():
+            names.add(line.split()[0])
+    return names
+
+
+def _permissive(policy: str) -> set[str] | None:
+    lines: list[str] = []
+    result = run_unprivileged_streaming(_nice(["seinfo", "--permissive", policy]), lines.append, timeout=600)
+    return permissive_types("\n".join(lines)) if result.ok else None
 
 
 def section_counts(sediff_text: str) -> dict:
@@ -118,7 +121,7 @@ def compare_build(tree_root: str, on_line: Callable[[str], None], running: str =
     running policy, and lint the allow rules the build adds. Nothing is
     installed and nothing needs root.
     """
-    for tool in ("semodule_link", "semodule_expand", "sediff"):
+    for tool in ("semodule_link", "semodule_expand", "sediff", "seinfo"):
         if not shutil.which(tool):
             return Comparison(False, f"'{tool}' isn't installed (semodule-utils / setools)")
     base = os.path.join(tree_root, "base.pp")
@@ -135,7 +138,10 @@ def compare_build(tree_root: str, on_line: Callable[[str], None], running: str =
             return Comparison(False, f"modules.conf enables modules the build didn't produce: {', '.join(missing[:8])}"
                                      + (" …" if len(missing) > 8 else "") + " - build the tree first")
         modules = sorted(os.path.join(tree_root, f"{n}.pp") for n in names)
+        left_out = sorted(os.path.basename(p)[:-3] for p in glob.glob(os.path.join(tree_root, "*.pp"))
+                          if os.path.basename(p)[:-3] not in names | {"base"})
     else:
+        left_out = []
         modules = sorted(p for p in glob.glob(os.path.join(tree_root, "*.pp")) if os.path.basename(p) != "base.pp")
     with tempfile.TemporaryDirectory(prefix="atropa-compare-") as work:
         linked, expanded = os.path.join(work, "linked.pp"), os.path.join(work, "build.policy")
@@ -148,6 +154,10 @@ def compare_build(tree_root: str, on_line: Callable[[str], None], running: str =
         result = run_unprivileged_streaming(_nice(["semodule_expand", linked, expanded]), on_line, timeout=900)
         if not result.ok:
             return Comparison(False, _last(result, "semodule_expand failed"))
+        on_line("Comparing permissive types…")
+        built_permissive, running_permissive = _permissive(expanded), _permissive(running)
+        if built_permissive is None or running_permissive is None:
+            return Comparison(False, "seinfo --permissive failed (setools)")
         on_line(f"Comparing with {running} (sediff - this takes a while)…")
         lines: list[str] = []
         result = run_unprivileged_streaming(_nice(["sediff", running, expanded]), lines.append, timeout=1800)
@@ -157,11 +167,11 @@ def compare_build(tree_root: str, on_line: Callable[[str], None], running: str =
         return Comparison(False, _last(result, "sediff failed"))  # 1 is "they differ"; anything else failed
     added = added_allow_rules(text)
     findings = [f for f in te_lint.lint("\n".join(added) + "\n") if f.severity == te_lint.DANGEROUS] if added else []
-    permissive = permissive_added(text)
+    permissive = sorted(built_permissive - running_permissive)
     on_line(f"{len(added)} allow rule(s) added, {len(findings)} dangerous finding(s), "
             f"{len(permissive)} type(s) made permissive")
     return Comparison(True, sections=counts, added_rules=added, findings=findings, built_from=len(modules) + 1,
-                      permissive=permissive)
+                      permissive=permissive, left_out=left_out)
 
 
 def _last(result: CommandResult, fallback: str) -> str:

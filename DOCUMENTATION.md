@@ -9,7 +9,7 @@ design specs, kept for the reasoning behind decisions - is in
 code, this file is.
 
 Size: **about 27,000 lines of Python - 47 backend modules, 34 pages plus
-the plugin page, and the root helper - and a 1,736-test pytest suite
+the plugin page, and the root helper - and a 1,737-test pytest suite
 (about 15,400 lines).**
 
 **Contents:** 1. Architecture · 2. Module reference (2a Core, 2b Security,
@@ -1366,8 +1366,10 @@ links and expands the tree's built `.pp` files into a binary policy
 checks on the allow rules the build would add - sediff's "+" entries,
 and the "+"-marked permissions of modified ones (`added_allow_rules()`).
 A type the build makes permissive - the widest change a build can add -
-is reported first (`permissive_added()`: sediff has no Permissive Types
-section, only a `* name (Added permissive)` line under Types). It links
+is reported first: the permissive sets of both policies are compared with
+`seinfo --permissive` (`permissive_types()`), since sediff marks only
+*modified* types - a new module declaring `permissive newapp_t;` shows up
+there as a bare added type. It links
 exactly base plus the tree's `modules.conf` modules, as a store install
 does, so a leftover `.pp` of a module since set to off doesn't read as
 added; an enabled module without a `.pp` is an error.
@@ -1802,7 +1804,7 @@ Pages that need fresh data have their own Refresh/Re-scan button.
 
 ## 4. Testing
 
-**The suite**: `tests/`, 1,736 tests in 59 files - one `test_<module>.py`
+**The suite**: `tests/`, 1,737 tests in 59 files - one `test_<module>.py`
 per backend module plus the helper (`test_helper.py`,
 `test_helper_backups.py`, `test_helper_shapes.py`), `test_resources.py`,
 `test_stock_configs.py`, `test_te_lint.py` and the GTK smoke test - run with

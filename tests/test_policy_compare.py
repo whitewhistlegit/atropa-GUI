@@ -40,18 +40,33 @@ def test_section_counts():
 
 
 def test_compare_needs_a_built_tree(tmp_path, fake_which):
-    fake_which.update({"semodule_link", "semodule_expand", "sediff"})
+    fake_which.update({"semodule_link", "semodule_expand", "sediff", "seinfo"})
     result = policy_compare.compare_build(str(tmp_path), lambda _l: None)
     assert not result.ok and "base.pp" in result.error
 
 
-def test_a_type_made_permissive_is_found_in_the_types_section():
-    text = ("Types (0 Added, 0 Removed, 2 Modified)\n   Modified Types: 2\n"
-            "      * sshd_t (Added permissive)\n"
-            "      * httpd_t (Removed permissive)\n"
-            "      * foo_t (1 Added attribute)\n"
-            "Allow Rules (0 Added, 0 Removed, 0 Modified)\n")
-    assert policy_compare.permissive_added(text) == ["sshd_t"]
+def test_permissive_types_from_seinfo():
+    assert policy_compare.permissive_types("\nPermissive Types: 0\n") == set()
+    assert policy_compare.permissive_types("\nPermissive Types: 2\n   newapp_t\n   sshd_t\n") == {"newapp_t", "sshd_t"}
+
+
+def test_compare_reports_types_permissive_in_the_build_but_not_running(tmp_path, fake_which, monkeypatch):
+    """A brand-new permissive type included: sediff only marks modified ones."""
+    from atropa.backend.privilege import CommandResult
+
+    fake_which.update({"semodule_link", "semodule_expand", "sediff", "seinfo"})
+    tree = _built_tree(tmp_path)
+
+    def run(argv, on_line, timeout=0):
+        if "seinfo" in argv:
+            names = ["newapp_t", "sshd_t"] if argv[-1].endswith("build.policy") else ["sshd_t"]
+            for line in ["", f"Permissive Types: {len(names)}", *(f"   {n}" for n in names)]:
+                on_line(line)
+        return CommandResult(0, "", "")
+
+    monkeypatch.setattr(policy_compare, "run_unprivileged_streaming", run)
+    result = policy_compare.compare_build(str(tree), lambda _l: None)
+    assert result.ok and result.permissive == ["newapp_t"]
 
 
 def _built_tree(tmp_path):
@@ -65,19 +80,20 @@ def _built_tree(tmp_path):
 def test_compare_links_exactly_the_modules_the_tree_installs(tmp_path, fake_which, monkeypatch):
     from atropa.backend.privilege import CommandResult
 
-    fake_which.update({"semodule_link", "semodule_expand", "sediff"})
+    fake_which.update({"semodule_link", "semodule_expand", "sediff", "seinfo"})
     tree = _built_tree(tmp_path)
     calls = []
     monkeypatch.setattr(policy_compare, "run_unprivileged_streaming",
                         lambda argv, on_line, timeout=0: calls.append(argv) or CommandResult(0, "", ""))
-    policy_compare.compare_build(str(tree), lambda _l: None)
+    result = policy_compare.compare_build(str(tree), lambda _l: None)
+    assert result.left_out == ["c"]  # said, not silently dropped
     link = next(c for c in calls if "semodule_link" in c)
     linked = [p.rsplit("/", 1)[-1] for p in link if p.endswith(".pp") and "linked" not in p]
     assert linked == ["base.pp", "a.pp", "b.pp"]  # c is off: its leftover .pp isn't "added"
 
 
 def test_compare_refuses_when_an_enabled_module_wasnt_built(tmp_path, fake_which):
-    fake_which.update({"semodule_link", "semodule_expand", "sediff"})
+    fake_which.update({"semodule_link", "semodule_expand", "sediff", "seinfo"})
     tree = _built_tree(tmp_path)
     (tree / "b.pp").unlink()
     result = policy_compare.compare_build(str(tree), lambda _l: None)

@@ -104,7 +104,12 @@ def tree_module_names(tree_root: str) -> set[str]:
         text = (Path(tree_root) / "policy/modules.conf").read_text(encoding="utf-8", errors="replace")
     except OSError:
         return set()
-    names = {m.group(1) for m in re.finditer(r"^(\S+) = module$", text, re.M)}
+    # As refpolicy's Makefile reads it: awk '/^[[:blank:]]*[[:alpha:]]/{ if ($3 == "module") print $1 }'.
+    names = set()
+    for line in text.splitlines():
+        fields = line.split()
+        if len(fields) >= 3 and fields[0][:1].isalpha() and fields[2] == "module":
+            names.add(fields[0])
     return names | {"base"} if names else set()
 
 
@@ -115,15 +120,22 @@ def tree_checkout(tree_root: str) -> str:
     an older commit can list a real installed module as foreign; this is
     shown before anything is removed. "" when the tree isn't a git checkout.
     """
-    def git(*args: str) -> str:
-        result = run_unprivileged(["git", "-C", tree_root, *args], timeout=15)
-        return result.stdout.strip() if result.ok else ""
+    def git(*args: str) -> CommandResult:
+        # No worktree command: `git status` would run the repository's own
+        # clean filters and fsmonitor (config the tree controls).
+        return run_unprivileged(["git", "-c", "core.fsmonitor=false", "-C", tree_root, *args], timeout=15)
 
     commit = git("rev-parse", "--short", "HEAD")
-    if not commit:
+    if not commit.ok or not commit.stdout.strip():
         return ""
-    text = f"{git('rev-parse', '--abbrev-ref', 'HEAD') or 'detached'}@{commit}"
-    if git("status", "--porcelain", "--", "policy/modules.conf"):
+    branch = git("rev-parse", "--abbrev-ref", "HEAD").stdout.strip() or "detached"
+    text = f"{branch}@{commit.stdout.strip()}"
+    committed = git("cat-file", "blob", "HEAD:policy/modules.conf")
+    try:
+        on_disk = (Path(tree_root) / "policy/modules.conf").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        on_disk = None
+    if not committed.ok or committed.stdout != on_disk:
         text += ", with uncommitted changes to policy/modules.conf"
     return text
 

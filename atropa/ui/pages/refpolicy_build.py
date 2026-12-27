@@ -206,6 +206,11 @@ class RefpolicyBuildPage(BasePage):
             heading = f"The build makes {len(result.permissive)} type(s) permissive - " + heading
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         box.append(Gtk.Label(label=f"Changed: {changed}", wrap=True, xalign=0, css_classes=["dim-label"]))
+        if result.left_out:
+            box.append(Gtk.Label(
+                label=f"Not compared - built, but not enabled in modules.conf: {', '.join(result.left_out[:12])}"
+                      + (" …" if len(result.left_out) > 12 else ""),
+                wrap=True, xalign=0, max_width_chars=70, css_classes=["dim-label"]))
         if result.permissive:
             box.append(Gtk.Label(
                 label=f"• Made permissive: {', '.join(result.permissive)}\n  A permissive domain is denied nothing - "
