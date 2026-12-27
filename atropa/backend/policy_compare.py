@@ -42,6 +42,10 @@ class Comparison:
     sections: dict = field(default_factory=dict)  # section name -> (added, removed, modified)
     added_rules: list = field(default_factory=list)  # "allow a b:c { p };" the build adds
     findings: list = field(default_factory=list)  # te_lint dangerous findings for added_rules
+    # Types the build makes permissive - the widest change a build can add.
+    # sediff (4.7) has no Permissive Types section: it's a "* name (... Added
+    # permissive ...)" line inside Types, so it's looked for there.
+    permissive: list = field(default_factory=list)
     built_from: int = 0  # modules linked
 
 
@@ -78,6 +82,23 @@ def _normal_rule(rule: str) -> str:
     return rule.strip().rstrip(";") + ";"
 
 
+_STAR = re.compile(r"^\s*\*\s*(\S+)\s*\((.*)\)\s*$")
+
+
+def permissive_added(sediff_text: str) -> list[str]:
+    """Types the second policy makes permissive (sediff's Types section)."""
+    found, in_types = [], False
+    for line in sediff_text.splitlines():
+        header = _HEADER.match(line.strip())
+        if header:
+            in_types = header.group("name") == "Types"
+            continue
+        m = _STAR.match(line) if in_types else None
+        if m and re.search(r"\badded permissive\b", m.group(2), re.I):
+            found.append(m.group(1))
+    return found
+
+
 def section_counts(sediff_text: str) -> dict:
     counts = {}
     for line in sediff_text.splitlines():
@@ -103,7 +124,19 @@ def compare_build(tree_root: str, on_line: Callable[[str], None], running: str =
     base = os.path.join(tree_root, "base.pp")
     if not os.path.isfile(base):
         return Comparison(False, "The tree has no base.pp: build it first (Build above)")
-    modules = sorted(p for p in glob.glob(os.path.join(tree_root, "*.pp")) if os.path.basename(p) != "base.pp")
+    # Exactly what the tree installs (modules.conf), not every .pp lying in
+    # the tree: a leftover from a module since set to off would read as "added".
+    from .selinux import tree_module_names
+
+    names = tree_module_names(tree_root) - {"base"}
+    if names:
+        missing = sorted(n for n in names if not os.path.isfile(os.path.join(tree_root, f"{n}.pp")))
+        if missing:
+            return Comparison(False, f"modules.conf enables modules the build didn't produce: {', '.join(missing[:8])}"
+                                     + (" …" if len(missing) > 8 else "") + " - build the tree first")
+        modules = sorted(os.path.join(tree_root, f"{n}.pp") for n in names)
+    else:
+        modules = sorted(p for p in glob.glob(os.path.join(tree_root, "*.pp")) if os.path.basename(p) != "base.pp")
     with tempfile.TemporaryDirectory(prefix="atropa-compare-") as work:
         linked, expanded = os.path.join(work, "linked.pp"), os.path.join(work, "build.policy")
         on_line(f"Linking base.pp and {len(modules)} modules…")
@@ -124,8 +157,11 @@ def compare_build(tree_root: str, on_line: Callable[[str], None], running: str =
         return Comparison(False, _last(result, "sediff failed"))  # 1 is "they differ"; anything else failed
     added = added_allow_rules(text)
     findings = [f for f in te_lint.lint("\n".join(added) + "\n") if f.severity == te_lint.DANGEROUS] if added else []
-    on_line(f"{len(added)} allow rule(s) added, {len(findings)} dangerous finding(s)")
-    return Comparison(True, sections=counts, added_rules=added, findings=findings, built_from=len(modules) + 1)
+    permissive = permissive_added(text)
+    on_line(f"{len(added)} allow rule(s) added, {len(findings)} dangerous finding(s), "
+            f"{len(permissive)} type(s) made permissive")
+    return Comparison(True, sections=counts, added_rules=added, findings=findings, built_from=len(modules) + 1,
+                      permissive=permissive)
 
 
 def _last(result: CommandResult, fallback: str) -> str:

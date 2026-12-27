@@ -202,8 +202,15 @@ class RefpolicyBuildPage(BasePage):
         changed = ", ".join(parts) or "no differences"
         heading = (f"{len(result.added_rules)} allow rule(s) added, "
                    f"{len(result.findings)} dangerous" if result.added_rules else "The build adds no allow rules")
+        if result.permissive:
+            heading = f"The build makes {len(result.permissive)} type(s) permissive - " + heading
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         box.append(Gtk.Label(label=f"Changed: {changed}", wrap=True, xalign=0, css_classes=["dim-label"]))
+        if result.permissive:
+            box.append(Gtk.Label(
+                label=f"• Made permissive: {', '.join(result.permissive)}\n  A permissive domain is denied nothing - "
+                      "SELinux only logs what it would have denied.",
+                wrap=True, xalign=0, max_width_chars=70, css_classes=["error"]))
         for message, items in sorted(grouped.items(), key=lambda kv: -len(kv[1]))[:40]:
             box.append(Gtk.Label(label=f"• {message} ({len(items)}×)\n  {items[0].why}", wrap=True, xalign=0,
                                  max_width_chars=70))

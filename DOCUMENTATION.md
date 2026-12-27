@@ -9,7 +9,7 @@ design specs, kept for the reasoning behind decisions - is in
 code, this file is.
 
 Size: **about 27,000 lines of Python - 47 backend modules, 34 pages plus
-the plugin page, and the root helper - and a 1,731-test pytest suite
+the plugin page, and the root helper - and a 1,736-test pytest suite
 (about 15,400 lines).**
 
 **Contents:** 1. Architecture · 2. Module reference (2a Core, 2b Security,
@@ -989,7 +989,15 @@ it - are what a store install refuses to install over.
 it (a tree module above all), and removes the rest in one `semodule -n -r
 … -r …` transaction: out of the store now, out of the running policy at
 the next boot or policy rebuild. A failed `semodule -l` raises rather than
-counting nothing as foreign.
+counting nothing as foreign. Foreign is only as right as the checkout it's
+computed from, so the confirmation names it (`tree_checkout()`:
+branch@commit, and uncommitted changes to `modules.conf`) and warns that
+files labeled with the removed modules' types become `unlabeled_t` after
+the next boot. On a store-managed system the Modules page's plain Remove
+uses `semodule -n -r` too, instead of a live reload.
+
+Store mode is an accident guard enforced in the app, not a security
+control: the root helper doesn't consult it.
 
 - **SELinux** (`pages/selinux.py`) - configuration only: status, enforcing mode (lock + confirm),
   relabel, restorecon, booleans, and a row that opens Denials.
@@ -1357,6 +1365,12 @@ links and expands the tree's built `.pp` files into a binary policy
 `/sys/fs/selinux/policy` with `sediff`, and runs te_lint's dangerous
 checks on the allow rules the build would add - sediff's "+" entries,
 and the "+"-marked permissions of modified ones (`added_allow_rules()`).
+A type the build makes permissive - the widest change a build can add -
+is reported first (`permissive_added()`: sediff has no Permissive Types
+section, only a `* name (Added permissive)` line under Types). It links
+exactly base plus the tree's `modules.conf` modules, as a store install
+does, so a leftover `.pp` of a module since set to off doesn't read as
+added; an enabled module without a `.pp` is an error.
 Linting the tree's `.te` files instead would be noise: they're mostly
 interface calls te_lint can't expand, and upstream modules legitimately
 hold access it calls dangerous. Everything runs niced, as the user, in a
@@ -1788,7 +1802,7 @@ Pages that need fresh data have their own Refresh/Re-scan button.
 
 ## 4. Testing
 
-**The suite**: `tests/`, 1,731 tests in 59 files - one `test_<module>.py`
+**The suite**: `tests/`, 1,736 tests in 59 files - one `test_<module>.py`
 per backend module plus the helper (`test_helper.py`,
 `test_helper_backups.py`, `test_helper_shapes.py`), `test_resources.py`,
 `test_stock_configs.py`, `test_te_lint.py` and the GTK smoke test - run with

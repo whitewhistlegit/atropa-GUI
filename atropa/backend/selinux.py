@@ -108,6 +108,26 @@ def tree_module_names(tree_root: str) -> set[str]:
     return names | {"base"} if names else set()
 
 
+def tree_checkout(tree_root: str) -> str:
+    """
+    "branch@commit" of the tree, plus a warning when policy/modules.conf has
+    uncommitted changes - what "foreign" is computed from. Another branch or
+    an older commit can list a real installed module as foreign; this is
+    shown before anything is removed. "" when the tree isn't a git checkout.
+    """
+    def git(*args: str) -> str:
+        result = run_unprivileged(["git", "-C", tree_root, *args], timeout=15)
+        return result.stdout.strip() if result.ok else ""
+
+    commit = git("rev-parse", "--short", "HEAD")
+    if not commit:
+        return ""
+    text = f"{git('rev-parse', '--abbrev-ref', 'HEAD') or 'detached'}@{commit}"
+    if git("status", "--porcelain", "--", "policy/modules.conf"):
+        text += ", with uncommitted changes to policy/modules.conf"
+    return text
+
+
 def foreign_modules(tree_root: str, loaded: set[str] | None = None) -> list[str]:
     """
     Loaded modules the tree doesn't install - what a store install refuses
@@ -748,6 +768,10 @@ def remove_semodule(module_name: str) -> CommandResult:
     record, so you can see what used to be installed and re-enable it later.
     """
     _validate_module_name(module_name)
+    if store_marker() is not None:
+        # A live -r reloads the store's policy mid-session on a store managed
+        # by other tooling: take it out of the store for the next boot instead.
+        return run_privileged(["semodule", "-n", "-r", module_name])
     return run_privileged(["semodule", "-r", module_name])
 
 
