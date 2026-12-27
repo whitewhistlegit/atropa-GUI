@@ -31,11 +31,17 @@ including the design specs for what was built, is in
       parameters with the kept `atropa-previous-*.conf` entry, and "Add
       boot entry" for a new kernel (unit-tested only).
 - [ ] Lid and power-button settings on a laptop (the VM has no lid).
+- [ ] As a confined staff user (VM), leave a password prompt unanswered:
+      the Cancel banner appears after 2 s, Cancel gives a dismissed-dialog
+      result (126), and with no polkit agent the 2-minute timeout fires.
 
-### Code
+### Policy side (refpolicy-atropa, after the policy hold)
 
-- [ ] Lint the Build Policy page's modules the way drafts and loaded
-      modules are linted.
+- [ ] smartctl run through the helper can't write Atropa's pipe as a
+      confined staff user (`fsadm_t -> staff_t:fifo_file write`), so SMART
+      output may come back empty there.
+- [ ] Starting Atropa from a terminal logs harmless pkexec denials on the
+      inherited tty and cwd (`policykit_pkexec_t -> user_devpts_t/user_home_t`).
 
 ### Out of scope (decided)
 
@@ -74,6 +80,20 @@ Security:
 - [x] SELinux module linter with program categories and an
       acknowledge-to-install gate; fails closed on anything it can't read
 - [x] SELinux pages redesign: Denials, Modules, one module view
+- [x] No page asks for a password just by opening (faillock counts every
+      prompt); a waiting prompt can be cancelled and times out after 2 min
+- [x] SELinux Dev: draft with the policy source's interfaces; denial text
+      kept out of m4; coverage against the running policy; off-boolean and
+      dontaudit rules skipped; drafts linted; tree patch export
+- [x] Managed store mode (store-synced marker, or the locked system-wide
+      switch), enforced by the helper too; foreign-module removal with
+      priorities, checked against the tree checkout
+- [x] Build Policy Compare: the build against the running policy -
+      permissive types, added allow and type_transition rules linted,
+      entries into privileged domains (from the build's own attributes),
+      new ways into roles
+- [x] Firewall state read without root; helper misconfigurations reported
+      instead of falling back
 
 Tests and packaging:
 
@@ -81,3 +101,7 @@ Tests and packaging:
 - [x] Parser tests against Arch's stock config files
 - [x] `atropa-git` and tagged-release PKGBUILDs, tested with a full
       `makepkg -si` in a fresh Arch VM
+- [x] Update check and build for Atropa itself (installing stays a
+      `sudo pacman -U`)
+- [x] Works without SELinux: checked on an Arch VM with no SELinux at all,
+      as an ordinary user (every page, full suite under Xvfb)
