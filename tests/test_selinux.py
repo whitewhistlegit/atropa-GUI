@@ -1592,3 +1592,19 @@ def test_a_foreign_module_not_at_priority_400_isnt_removed(tmp_path, fake_run, f
     with pytest.raises(ValueError, match="priority 400"):
         selinux.remove_foreign_modules(["vendor"], root)
     assert not any("-n" in c for c in fake_run.calls)
+
+
+def test_an_empty_selinuxfs_directory_isnt_selinux(fake_which, kernel_state):
+    """A kernel with SELinux built in but not enabled (an AppArmor system) may leave the bare directory."""
+    kernel_state.selinuxfs.mkdir()
+    assert selinux.is_available() is False
+    status = selinux.get_status()
+    assert status.available is False
+
+
+def test_enabled_selinux_without_its_tools_reads_the_mode_from_selinuxfs(fake_which, fake_run, kernel_state):
+    kernel_state.selinuxfs.mkdir()
+    (kernel_state.selinuxfs / "enforce").write_text("1")
+    status = selinux.get_status()
+    assert (status.available, status.mode) == (True, "enforcing")
+    assert not any(call and call[0] == "sestatus" for call in fake_run.calls)

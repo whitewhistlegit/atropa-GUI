@@ -170,31 +170,31 @@ def test_enable_fstrim_runs_privileged_enable_now(fake_run, fake_which):
 
 def test_journal_usage_parses_gigabytes(fake_run):
     fake_run.set_response(
-        ["journalctl", "--disk-usage"],
+        ["journalctl", "--quiet", "--disk-usage"],
         stdout="Archived and active journals take up 2.5G in the file system.\n",
     )
 
     assert disk_health.journal_usage() == 2684354560
-    assert fake_run.calls == [["journalctl", "--disk-usage"]]
+    assert fake_run.calls == [["journalctl", "--quiet", "--disk-usage"]]
 
 
 def test_journal_usage_parses_plain_bytes(fake_run):
     fake_run.set_response(
-        ["journalctl", "--disk-usage"],
+        ["journalctl", "--quiet", "--disk-usage"],
         stdout="Archived and active journals take up 4096B in the file system.\n",
     )
     assert disk_health.journal_usage() == 4096
 
 
 def test_journal_usage_unparsable_output_raises(fake_run):
-    fake_run.set_response(["journalctl", "--disk-usage"], stdout="Journals are using some space.\n")
+    fake_run.set_response(["journalctl", "--quiet", "--disk-usage"], stdout="Journals are using some space.\n")
     with pytest.raises(RuntimeError, match="Couldn't parse journalctl --disk-usage"):
         disk_health.journal_usage()
 
 
 def test_journal_usage_nonzero_exit_raises(fake_run):
     fake_run.set_response(
-        ["journalctl", "--disk-usage"],
+        ["journalctl", "--quiet", "--disk-usage"],
         stderr="Failed to open journal: Permission denied",
         returncode=1,
     )
@@ -399,3 +399,12 @@ def test_smart_status_privileged_goes_through_pkexec(fake_run):
     disk_health.smart_status_privileged("/dev/nvme0n1")
 
     assert fake_run.last_call() == ["pkexec", "smartctl", "-H", "--json", "/dev/nvme0n1"]
+
+
+def test_journal_usage_says_when_this_account_cant_read_the_journal(fake_run):
+    fake_run.set_response(
+        ["journalctl", "--quiet", "--disk-usage"], returncode=1,
+        stderr="No journal files were opened due to insufficient permissions.\n",
+    )
+    with pytest.raises(RuntimeError, match="can't read the system journal"):
+        disk_health.journal_usage()

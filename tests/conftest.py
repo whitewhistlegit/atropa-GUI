@@ -195,6 +195,11 @@ def kernel_state(monkeypatch, tmp_path):
     monkeypatch.setattr(hardening, "APPARMOR_ENABLED_PARAM", state.apparmor_enabled)
     monkeypatch.setattr(hardening, "APPARMOR_SECURITYFS", state.apparmor_securityfs)
     monkeypatch.setattr(apparmor, "SECURITYFS_DIR", state.apparmor_securityfs)
+    # selinuxfs likewise: absent unless a test creates <tmp>/kernel/selinuxfs/enforce.
+    from atropa.backend import selinux as selinux_mod
+
+    state.selinuxfs = kernel / "selinuxfs"
+    monkeypatch.setattr(selinux_mod, "SELINUXFS", state.selinuxfs)
     return state
 
 
