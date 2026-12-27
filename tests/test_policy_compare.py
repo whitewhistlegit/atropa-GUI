@@ -125,3 +125,23 @@ def test_a_transition_into_unconfined_is_dangerous_and_names_parse_cleanly():
     dangerous = [f.message for f in findings if f.severity == te_lint.DANGEROUS]
     assert any("unconfined_t" in m for m in dangerous)
     assert not any("Couldn't read" in m for m in dangerous)  # the named transition parsed
+
+
+def test_a_modified_transition_now_leading_to_unconfined_is_caught():
+    from atropa.backend import te_lint
+
+    text = ("Type_transition Rules (0 Added, 0 Removed, 1 Modified)\n   Modified Type_transition Rules: 1\n"
+            "      * type_transition foo_t foo_exec_t:process { +unconfined_t -foo_child_t };\n")
+    assert policy_compare.added_transitions(text) == ["type_transition foo_t foo_exec_t:process unconfined_t;"]
+    dangerous = [f.message for f in te_lint.lint(policy_compare.added_transitions(text)[0] + "\n")
+                 if f.severity == te_lint.DANGEROUS]
+    assert any("unconfined_t" in m for m in dangerous)
+
+
+def test_an_unreadable_transition_is_flagged_not_skipped():
+    from atropa.backend import te_lint
+
+    text = ("Type_transition Rules (1 Added, 0 Removed, 0 Modified)\n"
+            "      + type_transition some odd ::: shape\n")
+    lines = policy_compare.added_transitions(text)
+    assert lines and any(f.severity == te_lint.DANGEROUS for f in te_lint.lint("\n".join(lines) + "\n"))
