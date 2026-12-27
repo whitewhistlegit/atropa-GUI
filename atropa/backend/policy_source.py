@@ -264,20 +264,29 @@ def find_source(trees: list[str] | None = None, running: str | None = None,
     return PolicySource("none", running=running, note="; ".join(why))
 
 
+RUNNING_POLICY = Path("/sys/fs/selinux/policy")
+
+
 def compiled_policy(source: PolicySource) -> str | None:
     """
-    The binary policy a source describes, for "does it already allow this?":
-    a tree's own build output (policy.NN, the newest if several), or for the
-    running policy's headers the loaded policy itself ("" - setools' default).
-    None for a tree that hasn't been built.
+    The binary policy coverage is checked against, for "does it already
+    allow this?". Denials come from the running system, so the reference is
+    the loaded policy (/sys/fs/selinux/policy) - not a tree's own build
+    output, which is only as new as the last monolithic build (on a
+    store-managed system, a leftover), nor the installed file, which on a
+    system that installs for the next boot describes that boot. The
+    installed /etc/selinux/<name>/policy/policy.NN is the fallback when the
+    loaded policy can't be read. None without a usable source or either file.
     """
-    if source.kind == "headers":
-        return ""
-    if source.kind != "tree":
+    if not source.usable:
         return None
-    candidates = glob.glob(os.path.join(source.root, "policy.[0-9]*"))
-    candidates += glob.glob(os.path.join(source.root, "tmp/policy_root/etc/selinux/*/policy/policy.[0-9]*"))
-    candidates = [c for c in candidates if os.path.isfile(c)]
+    try:
+        with open(RUNNING_POLICY, "rb") as f:
+            f.read(1)
+        return str(RUNNING_POLICY)
+    except OSError:
+        pass
+    candidates = [c for c in glob.glob(f"/etc/selinux/{source.name}/policy/policy.[0-9]*") if os.path.isfile(c)]
     return max(candidates, key=os.path.getmtime) if candidates else None
 
 

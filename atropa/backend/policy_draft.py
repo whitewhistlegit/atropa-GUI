@@ -159,7 +159,7 @@ def policy_checker(source, runtime: dict[str, bool]):
     try:
         import setools
 
-        policy = setools.SELinuxPolicy(path) if path else setools.SELinuxPolicy()
+        policy = setools.SELinuxPolicy(path)
         return denial_advice.PolicyChecker(runtime, policy=policy, setools_module=setools)
     except Exception:  # noqa: BLE001 - optional: ImportError, an unreadable policy, ...
         return None
@@ -193,60 +193,46 @@ def check_coverage(rules: list[Rule], checker) -> None:
 
 @dataclass
 class CoverageSource:
-    """Which compiled policy coverage was checked against - so a stale build doesn't pass unnoticed."""
-    path: str  # the policy file; "" for the running policy
-    built: float = 0.0  # its mtime
-    branch: str = ""
-    commit: str = ""
-    dirty: bool = False  # uncommitted changes in tracked files
-    commit_time: float = 0.0
+    """Which compiled policy coverage was checked against, named on the page."""
+    path: str
+    when: float = 0.0  # loaded (running policy) or written (installed file)
+    how: str = ""
 
     @property
-    def stale(self) -> bool:
-        """Built before the tree's latest commit: coverage reflects older policy."""
-        return bool(self.path and self.commit_time and self.built and self.built < self.commit_time)
+    def running(self) -> bool:
+        return self.path == str(_running_policy())
 
     def describe(self) -> str:
-        if not self.path:
-            return "the running policy"
         import time
 
-        text = f"{os.path.basename(self.path)}, built {time.strftime('%Y-%m-%d %H:%M', time.localtime(self.built))}"
-        if self.commit:
-            text += f", tree at {self.branch or 'detached'}@{self.commit}" + (" with uncommitted changes" if self.dirty else "")
-        return text
+        stamp = time.strftime("%Y-%m-%d %H:%M", time.localtime(self.when)) if self.when else "unknown time"
+        if self.running:
+            return f"the running policy ({self.path}, loaded {self.how}, {stamp})"
+        return f"the installed {self.path} (what the next boot loads, written {stamp}) - the running policy " \
+               "couldn't be read"
 
 
-def coverage_source(source) -> CoverageSource | None:
-    """The policy file policy_checker() reads for `source`, with the tree's git state (read without root)."""
+def _running_policy():
     from . import policy_source
-    from .privilege import run_unprivileged
+
+    return policy_source.RUNNING_POLICY
+
+
+def coverage_source(source, store_managed: bool = False) -> CoverageSource | None:
+    """The policy file policy_checker() reads for `source`, and since when it's in effect."""
+    from . import policy_source
 
     path = policy_source.compiled_policy(source)
     if path is None:
         return None
-    if not path:
-        return CoverageSource("")
-    cov = CoverageSource(path)
+    if path == str(policy_source.RUNNING_POLICY):
+        when, how = last_policy_load(store_managed=store_managed, selinux_type=source.name)
+        return CoverageSource(path, when, how)
     try:
-        cov.built = os.path.getmtime(path)
+        when = os.path.getmtime(path)
     except OSError:
-        pass
-    root = source.root
-
-    def git(*args: str) -> str:
-        result = run_unprivileged(["git", "-C", root, *args], timeout=15)
-        return result.stdout.strip() if result.ok else ""
-
-    cov.commit = git("rev-parse", "--short", "HEAD")
-    if cov.commit:
-        cov.branch = git("rev-parse", "--abbrev-ref", "HEAD")
-        cov.dirty = bool(git("status", "--porcelain", "--untracked-files=no"))
-        try:
-            cov.commit_time = float(git("log", "-1", "--format=%ct") or 0)
-        except ValueError:
-            pass
-    return cov
+        when = 0.0
+    return CoverageSource(path, when, "installed")
 
 
 def last_policy_load(store_managed: bool = False, selinux_type: str | None = None) -> tuple[float, str]:
@@ -266,7 +252,7 @@ def last_policy_load(store_managed: bool = False, selinux_type: str | None = Non
     except (OSError, StopIteration, ValueError):
         pass
     if store_managed:
-        return boot, "this boot (store installs load at the next boot)"
+        return boot, "at boot, or at a boolean change or module install since"
     name = selinux_type or policy_source.running_policy_name()
     newest = 0.0
     for p in glob.glob(f"/etc/selinux/{name}/policy/policy.[0-9]*"):

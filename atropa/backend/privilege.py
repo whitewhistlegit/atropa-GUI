@@ -152,6 +152,100 @@ def _command_env() -> dict[str, str]:
     return env
 
 
+# -- password prompts in flight ------------------------------------------------
+#
+# A pkexec waiting for a password still has the user's real uid, so it may
+# be signalled; once authenticated it sets every uid to root and execs the
+# command, and can't be. Signal 0 tells the two apart - the same permission
+# check the real SIGTERM faces, so the test and the action can't disagree.
+# (Reading /proc/<pid>/comm instead failed for a confined staff user: the
+# policy moves pkexec to policykit_pkexec_t, whose /proc entries staff_t
+# can't read but may signal.) A prompt nobody answers (no polkit agent, a
+# dialog behind another window) used to hang its page until the command's
+# own timeout.
+
+AUTH_TIMEOUT = 120  # seconds a password prompt may wait before it's cancelled
+
+_prompts: dict[int, subprocess.Popen] = {}
+_prompts_lock = threading.Lock()
+
+
+# pkexec's own exit status for a dismissed authentication dialog: a
+# cancelled prompt reports the same, so every caller's `.ok` path - its
+# rollback included (sshd_config is restored when `sshd -t` isn't ok) -
+# runs exactly as for a dialog the user dismissed.
+CANCELLED_RETURNCODE = 126
+
+
+def _waiting_for_password(proc: subprocess.Popen) -> bool:
+    if proc.poll() is not None:  # first: an unreaped zombie would answer signal 0 too
+        return False
+    try:
+        os.kill(proc.pid, 0)
+    except OSError:  # EPERM: authenticated and running as root; ESRCH: gone
+        return False
+    return True
+
+
+def _track(proc: subprocess.Popen, argv: list[str]) -> None:
+    if not argv or os.path.basename(argv[0]) != "pkexec" or not isinstance(getattr(proc, "pid", None), int):
+        return
+    proc.atropa_cancelled = ""  # type: ignore[attr-defined]
+    done = proc.atropa_done = threading.Event()  # type: ignore[attr-defined]
+    with _prompts_lock:
+        _prompts[proc.pid] = proc
+
+    def watchdog() -> None:
+        if not done.wait(AUTH_TIMEOUT) and _waiting_for_password(proc):
+            _cancel(proc, f"Nobody answered the password prompt within {AUTH_TIMEOUT // 60} minutes, so it was "
+                          "cancelled. Is a polkit authentication agent running?")
+
+    threading.Thread(target=watchdog, daemon=True).start()
+
+
+def _untrack(proc: subprocess.Popen) -> None:
+    with _prompts_lock:
+        _prompts.pop(getattr(proc, "pid", None), None)
+    event = getattr(proc, "atropa_done", None)
+    if event is not None:
+        event.set()
+
+
+def _cancel(proc: subprocess.Popen, reason: str) -> bool:
+    if not _waiting_for_password(proc):
+        return False
+    proc.atropa_cancelled = reason  # type: ignore[attr-defined]
+    try:
+        proc.terminate()
+    except PermissionError:
+        # Answered in between: it exec'd the command as root (or exited).
+        proc.atropa_cancelled = ""  # type: ignore[attr-defined]
+        return False
+    return True
+
+
+def waiting_prompts() -> int:
+    """How many password prompts Atropa started are waiting for an answer right now."""
+    with _prompts_lock:
+        procs = list(_prompts.values())
+    return sum(1 for proc in procs if _waiting_for_password(proc))
+
+
+def cancel_prompts() -> int:
+    """Cancel every password prompt still waiting. Commands already running as root aren't touched."""
+    with _prompts_lock:
+        procs = list(_prompts.values())
+    return sum(1 for proc in procs if _cancel(proc, "The password prompt was cancelled."))
+
+
+def _cancelled_reason(proc: subprocess.Popen, returncode: int | None) -> str:
+    """Why the run was cancelled - only if our SIGTERM is what ended it; otherwise ""."""
+    import signal
+
+    reason = getattr(proc, "atropa_cancelled", "")
+    return reason if reason and returncode == -signal.SIGTERM else ""
+
+
 def _subprocess_run(argv: list[str], input=None, capture_output=True, text=True, timeout=None):  # noqa: A002
     """
     The part of subprocess.run() Atropa uses, minus its one unbounded wait:
@@ -169,6 +263,7 @@ def _subprocess_run(argv: list[str], input=None, capture_output=True, text=True,
         text=text,
         env=_command_env(),
     )
+    _track(proc, argv)
     try:
         stdout, stderr = proc.communicate(input, timeout=timeout)
     except subprocess.TimeoutExpired:
@@ -177,6 +272,11 @@ def _subprocess_run(argv: list[str], input=None, capture_output=True, text=True,
             raise _StillRunning(proc.pid) from None
         _abandon(proc)
         raise
+    finally:
+        _untrack(proc)
+    reason = _cancelled_reason(proc, proc.returncode)
+    if reason:
+        return SimpleNamespace(returncode=CANCELLED_RETURNCODE, stdout="", stderr=reason)
     return SimpleNamespace(returncode=proc.returncode, stdout=stdout, stderr=stderr)
 
 
@@ -326,6 +426,7 @@ def _run_streaming(argv: list[str], on_line: Callable[[str], None], input_text: 
         )
     except FileNotFoundError as exc:
         raise PrivilegeError(f"Command not found: {argv[0]}") from exc
+    _track(proc, argv)
 
     # Output is read on its own thread so the timeout below counts while
     # the command is running: reading inline blocked until the command
@@ -357,6 +458,7 @@ def _run_streaming(argv: list[str], on_line: Callable[[str], None], input_text: 
     try:
         returncode = proc.wait(timeout=timeout)
     except subprocess.TimeoutExpired as exc:
+        _untrack(proc)
         stopped = _stop(proc)
         _abandon(proc)
         if not stopped:
@@ -365,10 +467,12 @@ def _run_streaming(argv: list[str], on_line: Callable[[str], None], input_text: 
                 f"(PID {proc.pid}), so it may still be running: {' '.join(argv)}"
             ) from exc
         raise PrivilegeError(f"Command timed out after {timeout}s: {' '.join(argv)}") from exc
+    _untrack(proc)
     reader.join(timeout=5)  # whatever it printed right before exiting
+    reason = _cancelled_reason(proc, returncode)
 
     output = "\n".join(lines)
-    result = CommandResult(returncode, output, "")
+    result = CommandResult(CANCELLED_RETURNCODE, output, reason) if reason else CommandResult(returncode, output, "")
     if not result.ok:
         logger.warning("FAILED (%s): %s", result.returncode, output[-500:])
     return result

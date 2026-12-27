@@ -159,6 +159,9 @@ class SelinuxPage(BasePage):
         if error:
             self.notify(f"Failed to list booleans: {error}", is_error=True)
             return False
+        if getattr(result, "unreadable", 0):
+            self.notify(f"{result.unreadable} boolean(s) couldn't be read under the loaded policy - not shown",
+                        is_error=True)
 
         for b in result[:200]:
             row = Adw.ActionRow(title=esc(b.name))

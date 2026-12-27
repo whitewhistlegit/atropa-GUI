@@ -98,7 +98,10 @@ def export_profile() -> dict:
 
     selinux_booleans: dict[str, bool] = {}
     if selinux.get_status().available:
-        selinux_booleans = {b.name: b.active for b in selinux.list_booleans()}
+        try:
+            selinux_booleans = {b.name: b.active for b in selinux.list_booleans()}
+        except selinux.BooleansUnreadable:
+            selinux_booleans = {}
 
     ssh_section: dict | None = None
     ssh_status = security.ssh_status()
@@ -213,7 +216,11 @@ def _import_selinux_booleans(booleans: dict, on_line: Callable[[str], None]) -> 
         on_line("SELinux isn't available on this machine - skipping.")
         return CommandResult(0, "skipped: selinux unavailable", "")
 
-    current = {b.name: b.active for b in selinux.list_booleans()}
+    try:
+        current = {b.name: b.active for b in selinux.list_booleans()}
+    except selinux.BooleansUnreadable as exc:
+        on_line(str(exc))
+        return CommandResult(1, "", str(exc))
     applied, unchanged, skipped, failed = 0, 0, 0, 0
     changes: dict[str, bool] = {}
     for name, value in booleans.items():

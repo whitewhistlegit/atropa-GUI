@@ -167,15 +167,19 @@ def test_coverage_is_checked_once_and_the_policy_source_skips_what_it_allows():
     assert by_tgt["proc_t"].decision == policy_draft.SKIP
 
 
-def test_compiled_policy_of_a_source(tmp_path):
+def test_coverage_reads_the_running_policy_not_a_tree_build(tmp_path, monkeypatch):
     tree = make_tree(tmp_path / "tree")
-    source = policy_source.PolicySource("tree", str(tree), "x", "x")
-    assert policy_source.compiled_policy(source) is None  # not built
-    (tree / "policy.33").write_text("")
-    os.utime(tree / "policy.33", (1, 1))
-    (tree / "policy.35").write_text("")
-    assert policy_source.compiled_policy(source) == str(tree / "policy.35")
-    assert policy_source.compiled_policy(policy_source.PolicySource("headers", "/h", "x", "x")) == ""
+    (tree / "policy.35").write_text("")  # a leftover monolithic build: never the reference
+    source = policy_source.PolicySource("tree", str(tree), "atropa-refpolicy", "atropa-refpolicy")
+    running = tmp_path / "sys-policy"
+    running.write_bytes(b"x")
+    monkeypatch.setattr(policy_source, "RUNNING_POLICY", running)
+    assert policy_source.compiled_policy(source) == str(running)
+    cov = policy_draft.coverage_source(source, store_managed=True)
+    assert cov.running and "the running policy" in cov.describe() and "boot" in cov.describe()
+    monkeypatch.setattr(policy_source, "RUNNING_POLICY", tmp_path / "unreadable")
+    assert policy_source.compiled_policy(source) in (None, *__import__("glob").glob(
+        "/etc/selinux/atropa-refpolicy/policy/policy.[0-9]*"))
     assert policy_source.compiled_policy(policy_source.PolicySource("none")) is None
 
 
@@ -264,22 +268,6 @@ def test_rules_behind_an_off_boolean_or_dontaudit_default_to_skip():
     assert (d.coverage, d.decision) == ("", policy_draft.ALLOW)
     assert e.decision == policy_draft.DONTAUDIT  # the user's choice stands
     assert f.decision == policy_draft.ALLOW  # a picked path is meant to be allowed
-
-
-def test_coverage_source_names_the_build_and_flags_a_stale_one(kb, fake_run):
-    import os
-    import pathlib
-
-    root = pathlib.Path(kb.source.root)
-    (root / "policy.35").write_bytes(b"x")
-    os.utime(root / "policy.35", (1000, 1000))
-    fake_run.set_response(["git", "-C", str(root), "rev-parse", "--short"], stdout="abc1234\n")
-    fake_run.set_response(["git", "-C", str(root), "rev-parse", "--abbrev-ref"], stdout="master\n")
-    fake_run.set_response(["git", "-C", str(root), "status"], stdout=" M policy/modules/x.te\n")
-    fake_run.set_response(["git", "-C", str(root), "log"], stdout="2000\n")
-    cov = policy_draft.coverage_source(kb.source)
-    assert (cov.commit, cov.branch, cov.dirty, cov.stale) == ("abc1234", "master", True, True)
-    assert "policy.35" in cov.describe() and "master@abc1234 with uncommitted changes" in cov.describe()
 
 
 def test_last_policy_load_is_the_boot_on_a_store_managed_system():
