@@ -104,7 +104,13 @@ def _permissive(policy: str) -> set[str] | None:
     return permissive_types("\n".join(lines)) if result.ok else None
 
 
-_TRANSITION = re.compile(r"^\s*([+*])\s*type_transition\s+(\S+)\s+(\S+)\s*:\s*(\S+)\s+(\{[^}]*\}|[^\s;{]+)")
+# sediff 4.7.1: added "+ type_transition S T:C NEW [name];", modified
+# "* type_transition S T:C +NEW -OLD [name];".
+_IDENT = r"[A-Za-z_][\w.]*"
+_ADDED_TRANSITION = re.compile(rf"^\s*\+\s*type_transition\s+({_IDENT})\s+({_IDENT})\s*:\s*({_IDENT})\s+({_IDENT})"
+                               rf"(?:\s+\S+)?\s*;")
+_MODIFIED_TRANSITION = re.compile(rf"^\s*\*\s*type_transition\s+({_IDENT})\s+({_IDENT})\s*:\s*({_IDENT})"
+                                  rf"\s+\+({_IDENT})\s+-({_IDENT})(?:\s+\S+)?\s*;")
 _MARKED_TRANSITION = re.compile(r"^\s*[+*]\s*type_transition\b")
 
 
@@ -123,21 +129,14 @@ def added_transitions(sediff_text: str) -> list[str]:
             continue
         if not inside or not _MARKED_TRANSITION.match(line):
             continue
-        m = _TRANSITION.match(line)
+        m = _ADDED_TRANSITION.match(line) or _MODIFIED_TRANSITION.match(line)
         if not m:
             # Fail closed: an added or modified transition we can't read goes
             # to te_lint as-is, which reports it as unreadable (dangerous).
             rules.append(line.strip().lstrip("+*").strip())
             continue
-        _mark, src, tgt, cls, new = m.groups()
-        if new.startswith("{"):
-            # Modified ("* ... { +new_t -old_t }"): what it leads to now.
-            news = [t[1:] for t in new.strip("{}").split() if t.startswith("+") and len(t) > 1]
-            if not news:
-                continue  # nothing new it leads to
-            rules += [f"type_transition {src} {tgt}:{cls} {n};" for n in news]
-        else:
-            rules.append(f"type_transition {src} {tgt}:{cls} {new};")
+        src, tgt, cls, new = m.groups()[:4]  # modified: NEW is what it leads to now
+        rules.append(f"type_transition {src} {tgt}:{cls} {new};")
     return rules
 
 

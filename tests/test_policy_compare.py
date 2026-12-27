@@ -131,8 +131,10 @@ def test_a_modified_transition_now_leading_to_unconfined_is_caught():
     from atropa.backend import te_lint
 
     text = ("Type_transition Rules (0 Added, 0 Removed, 1 Modified)\n   Modified Type_transition Rules: 1\n"
-            "      * type_transition foo_t foo_exec_t:process { +unconfined_t -foo_child_t };\n")
-    assert policy_compare.added_transitions(text) == ["type_transition foo_t foo_exec_t:process unconfined_t;"]
+            "      * type_transition foo_t foo_exec_t:process +unconfined_t -foo_child_t;\n"
+            "      * type_transition foo_t foo_conf_t:file +foo_rw_t -foo_ro_t foo.conf;\n")
+    assert policy_compare.added_transitions(text) == ["type_transition foo_t foo_exec_t:process unconfined_t;",
+                                                      "type_transition foo_t foo_conf_t:file foo_rw_t;"]
     dangerous = [f.message for f in te_lint.lint(policy_compare.added_transitions(text)[0] + "\n")
                  if f.severity == te_lint.DANGEROUS]
     assert any("unconfined_t" in m for m in dangerous)
@@ -145,3 +147,10 @@ def test_an_unreadable_transition_is_flagged_not_skipped():
             "      + type_transition some odd ::: shape\n")
     lines = policy_compare.added_transitions(text)
     assert lines and any(f.severity == te_lint.DANGEROUS for f in te_lint.lint("\n".join(lines) + "\n"))
+
+
+def test_te_lint_refuses_a_transition_whose_new_type_isnt_a_name():
+    from atropa.backend import te_lint
+
+    findings = te_lint.lint("type_transition foo_t foo_exec_t:process +unconfined_t;\n")
+    assert any(f.severity == te_lint.DANGEROUS and "Couldn't read" in f.message for f in findings)
