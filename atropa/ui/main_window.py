@@ -29,6 +29,7 @@ from gi.repository import Adw, Gio, GLib, Gtk  # noqa: E402
 
 from atropa import __version__  # noqa: E402
 from atropa.backend import plugins as plugins_backend  # noqa: E402
+from atropa.backend import privilege  # noqa: E402
 from atropa.ui.pages.activity import ActivityPage  # noqa: E402
 from atropa.ui.pages.addons import AddonsPage  # noqa: E402
 from atropa.ui.pages.apparmor import ApparmorPage  # noqa: E402
@@ -301,6 +302,13 @@ class AtropaWindow(Adw.ApplicationWindow):
         content_toolbar = Adw.ToolbarView()
         content_header = self._build_content_header()
         content_toolbar.add_top_bar(content_header)
+        # A password prompt left waiting (no polkit agent, a dialog behind
+        # another window) used to hang its page until the command timed out.
+        self.prompt_banner = Adw.Banner(title="Waiting for your password…", button_label="Cancel")
+        self.prompt_banner.connect("button-clicked", self._on_cancel_prompt)
+        content_toolbar.add_top_bar(self.prompt_banner)
+        self._prompt_seen = 0.0
+        GLib.timeout_add(500, self._watch_prompts)
         content_toolbar.set_content(self.stack)
         self.content_page.set_child(content_toolbar)
         self.split_view.set_content(self.content_page)
@@ -632,6 +640,25 @@ class AtropaWindow(Adw.ApplicationWindow):
     def _on_clear_search_clicked(self, _button: Gtk.Button) -> None:
         self.search_entry.set_text("")
         self.search_entry.grab_focus()
+
+    # -- password prompts -----------------------------------------------------
+
+    def _watch_prompts(self) -> bool:
+        """Show the Cancel banner once a prompt has waited two seconds (not for one answered at once)."""
+        import time
+
+        waiting = privilege.waiting_prompts()
+        now = time.monotonic()
+        if not waiting:
+            self._prompt_seen = 0.0
+        elif not self._prompt_seen:
+            self._prompt_seen = now
+        self.prompt_banner.set_revealed(bool(waiting) and now - self._prompt_seen >= 2)
+        return GLib.SOURCE_CONTINUE
+
+    def _on_cancel_prompt(self, _banner) -> None:
+        privilege.cancel_prompts()
+        self.prompt_banner.set_revealed(False)
 
     # -- window actions -----------------------------------------------------
 

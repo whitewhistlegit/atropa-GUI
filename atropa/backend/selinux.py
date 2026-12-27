@@ -187,10 +187,23 @@ def set_mode(enforcing: bool, persistent: bool = True) -> CommandResult:
     return result
 
 
+class BooleansUnreadable(RuntimeError):
+    """getsebool couldn't read the booleans: the loaded policy doesn't let this account."""
+
+
 def list_booleans(filter_text: str = "") -> list[SelinuxBoolean]:
+    """
+    The booleans and their values. Raises BooleansUnreadable when getsebool
+    fails - under a policy that doesn't let this account read
+    /sys/fs/selinux/booleans (a confined staff user, say), an empty list
+    read as "this policy has no booleans".
+    """
     if not is_available() or not shutil.which("getsebool"):
         return []
     result = run_unprivileged(["getsebool", "-a"])
+    if not result.ok or (not result.stdout.strip() and result.stderr.strip()):
+        detail = (result.stderr.strip().splitlines() or ["getsebool -a failed"])[0]
+        raise BooleansUnreadable(f"This account can't read SELinux booleans under the loaded policy ({detail})")
     booleans = []
     for line in result.stdout.strip().splitlines():
         # format: "name --> on" or "name --> on, pending: off"

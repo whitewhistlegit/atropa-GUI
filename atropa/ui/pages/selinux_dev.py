@@ -145,7 +145,8 @@ class SelinuxDevPage(BasePage):
         except Exception:  # noqa: BLE001 - getsebool missing: the compiled defaults then
             runtime = {}
         checker = policy_draft.policy_checker(source, runtime)
-        return source, kb, checker, policy_draft.coverage_source(source) if checker else None
+        store_managed = selinux.store_marker() is not None
+        return source, kb, checker, policy_draft.coverage_source(source, store_managed) if checker else None
 
     def _on_source_loaded(self, result, error) -> None:
         if error:
@@ -168,8 +169,6 @@ class SelinuxDevPage(BasePage):
             coverage = "No coverage check (no compiled policy, or setools isn't installed)"
             if cov is not None:
                 coverage = f"Coverage against {cov.describe()}"
-                if cov.stale:
-                    coverage += " - built before the tree's latest commit: rebuild it, or coverage is out of date"
             self.source_row.set_subtitle(esc(
                 f"{self._source.root}\n{len(self._kb.interfaces)} interfaces · {len(self._kb.perm_sets)} permission "
                 f"sets · {len(self._kb.classes)} classes\n{coverage}"

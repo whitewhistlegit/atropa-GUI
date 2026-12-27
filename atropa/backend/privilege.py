@@ -152,6 +152,89 @@ def _command_env() -> dict[str, str]:
     return env
 
 
+# -- password prompts in flight ------------------------------------------------
+#
+# A pkexec waiting for a password is still the user's process (real uid),
+# so it may be signalled; once authenticated it execs the command as root
+# and can't be. /proc/<pid>/comm tells the two apart: "pkexec" until the
+# exec. A prompt nobody answers (no polkit agent, a dialog behind another
+# window) used to hang its page until the command's own timeout.
+
+AUTH_TIMEOUT = 120  # seconds a password prompt may wait before it's cancelled
+
+_prompts: dict[int, subprocess.Popen] = {}
+_prompts_lock = threading.Lock()
+
+
+class PromptCancelled(PrivilegeError):
+    """The password prompt was cancelled from Atropa, or nobody answered it in time."""
+
+
+def _waiting_for_password(proc: subprocess.Popen) -> bool:
+    if proc.poll() is not None:
+        return False
+    try:
+        with open(f"/proc/{proc.pid}/comm", encoding="utf-8") as f:
+            return f.read().strip() == "pkexec"
+    except OSError:
+        return False
+
+
+def _track(proc: subprocess.Popen, argv: list[str]) -> None:
+    if not argv or os.path.basename(argv[0]) != "pkexec" or not isinstance(getattr(proc, "pid", None), int):
+        return
+    proc.atropa_cancelled = ""  # type: ignore[attr-defined]
+    done = proc.atropa_done = threading.Event()  # type: ignore[attr-defined]
+    with _prompts_lock:
+        _prompts[proc.pid] = proc
+
+    def watchdog() -> None:
+        if not done.wait(AUTH_TIMEOUT) and _waiting_for_password(proc):
+            _cancel(proc, f"Nobody answered the password prompt within {AUTH_TIMEOUT // 60} minutes, so it was "
+                          "cancelled. Is a polkit authentication agent running?")
+
+    threading.Thread(target=watchdog, daemon=True).start()
+
+
+def _untrack(proc: subprocess.Popen) -> None:
+    with _prompts_lock:
+        _prompts.pop(getattr(proc, "pid", None), None)
+    event = getattr(proc, "atropa_done", None)
+    if event is not None:
+        event.set()
+
+
+def _cancel(proc: subprocess.Popen, reason: str) -> bool:
+    if not _waiting_for_password(proc):
+        return False
+    proc.atropa_cancelled = reason  # type: ignore[attr-defined]
+    try:
+        proc.terminate()
+    except (ProcessLookupError, PermissionError):
+        return False
+    return True
+
+
+def waiting_prompts() -> int:
+    """How many password prompts Atropa started are waiting for an answer right now."""
+    with _prompts_lock:
+        procs = list(_prompts.values())
+    return sum(1 for proc in procs if _waiting_for_password(proc))
+
+
+def cancel_prompts() -> int:
+    """Cancel every password prompt still waiting. Commands already running as root aren't touched."""
+    with _prompts_lock:
+        procs = list(_prompts.values())
+    return sum(1 for proc in procs if _cancel(proc, "The password prompt was cancelled."))
+
+
+def _raise_if_cancelled(proc: subprocess.Popen) -> None:
+    reason = getattr(proc, "atropa_cancelled", "")
+    if reason:
+        raise PromptCancelled(reason)
+
+
 def _subprocess_run(argv: list[str], input=None, capture_output=True, text=True, timeout=None):  # noqa: A002
     """
     The part of subprocess.run() Atropa uses, minus its one unbounded wait:
@@ -169,6 +252,7 @@ def _subprocess_run(argv: list[str], input=None, capture_output=True, text=True,
         text=text,
         env=_command_env(),
     )
+    _track(proc, argv)
     try:
         stdout, stderr = proc.communicate(input, timeout=timeout)
     except subprocess.TimeoutExpired:
@@ -177,6 +261,9 @@ def _subprocess_run(argv: list[str], input=None, capture_output=True, text=True,
             raise _StillRunning(proc.pid) from None
         _abandon(proc)
         raise
+    finally:
+        _untrack(proc)
+    _raise_if_cancelled(proc)
     return SimpleNamespace(returncode=proc.returncode, stdout=stdout, stderr=stderr)
 
 
@@ -326,6 +413,7 @@ def _run_streaming(argv: list[str], on_line: Callable[[str], None], input_text: 
         )
     except FileNotFoundError as exc:
         raise PrivilegeError(f"Command not found: {argv[0]}") from exc
+    _track(proc, argv)
 
     # Output is read on its own thread so the timeout below counts while
     # the command is running: reading inline blocked until the command
@@ -357,6 +445,7 @@ def _run_streaming(argv: list[str], on_line: Callable[[str], None], input_text: 
     try:
         returncode = proc.wait(timeout=timeout)
     except subprocess.TimeoutExpired as exc:
+        _untrack(proc)
         stopped = _stop(proc)
         _abandon(proc)
         if not stopped:
@@ -365,7 +454,9 @@ def _run_streaming(argv: list[str], on_line: Callable[[str], None], input_text: 
                 f"(PID {proc.pid}), so it may still be running: {' '.join(argv)}"
             ) from exc
         raise PrivilegeError(f"Command timed out after {timeout}s: {' '.join(argv)}") from exc
+    _untrack(proc)
     reader.join(timeout=5)  # whatever it printed right before exiting
+    _raise_if_cancelled(proc)
 
     output = "\n".join(lines)
     result = CommandResult(returncode, output, "")
