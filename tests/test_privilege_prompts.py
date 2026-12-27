@@ -46,7 +46,9 @@ def test_a_waiting_prompt_can_be_cancelled(fake_pkexec):
     assert _wait_until(lambda: privilege.waiting_prompts() == 1)
     assert privilege.cancel_prompts() == 1
     thread.join(5)
-    assert isinstance(box.get("error"), privilege.PromptCancelled)
+    # Reported like a dismissed dialog, so callers' `.ok` rollback paths run.
+    result = box["result"]
+    assert (result.returncode, result.stderr) == (privilege.CANCELLED_RETURNCODE, "The password prompt was cancelled.")
     assert privilege.waiting_prompts() == 0
 
 
@@ -54,8 +56,25 @@ def test_a_prompt_nobody_answers_is_cancelled_after_the_timeout(fake_pkexec, mon
     monkeypatch.setattr(privilege, "AUTH_TIMEOUT", 0.3)
     thread, box = _run_in_thread([fake_pkexec, "true"])
     thread.join(10)
-    assert isinstance(box.get("error"), privilege.PromptCancelled)
-    assert "Nobody answered" in str(box["error"])
+    assert box["result"].returncode == privilege.CANCELLED_RETURNCODE
+    assert "Nobody answered" in box["result"].stderr
+
+
+def test_a_prompt_answered_before_the_signal_lands_isnt_reported_cancelled(fake_pkexec, monkeypatch):
+    """The race: authenticated between the check and the signal. No signal, no cancellation claimed."""
+    thread, box = _run_in_thread([fake_pkexec, "true"])
+    assert _wait_until(lambda: privilege.waiting_prompts() == 1)
+    proc = next(iter(privilege._prompts.values()))
+
+    def denied():
+        raise PermissionError(1, "Operation not permitted")  # what signalling a root process gets
+
+    monkeypatch.setattr(proc, "terminate", denied)
+    assert privilege.cancel_prompts() == 0
+    assert proc.atropa_cancelled == ""
+    proc.kill()  # end the stand-in some other way: its result is its own, not "cancelled"
+    thread.join(5)
+    assert box["result"].returncode != privilege.CANCELLED_RETURNCODE
 
 
 def test_commands_that_arent_prompts_are_never_tracked(tmp_path):

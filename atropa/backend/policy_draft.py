@@ -252,7 +252,7 @@ def last_policy_load(store_managed: bool = False, selinux_type: str | None = Non
     except (OSError, StopIteration, ValueError):
         pass
     if store_managed:
-        return boot, "this boot (store installs load at the next boot)"
+        return boot, "at boot, or at a boolean change or module install since"
     name = selinux_type or policy_source.running_policy_name()
     newest = 0.0
     for p in glob.glob(f"/etc/selinux/{name}/policy/policy.[0-9]*"):

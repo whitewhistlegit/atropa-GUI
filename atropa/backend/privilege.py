@@ -166,8 +166,11 @@ _prompts: dict[int, subprocess.Popen] = {}
 _prompts_lock = threading.Lock()
 
 
-class PromptCancelled(PrivilegeError):
-    """The password prompt was cancelled from Atropa, or nobody answered it in time."""
+# pkexec's own exit status for a dismissed authentication dialog: a
+# cancelled prompt reports the same, so every caller's `.ok` path - its
+# rollback included (sshd_config is restored when `sshd -t` isn't ok) -
+# runs exactly as for a dialog the user dismissed.
+CANCELLED_RETURNCODE = 126
 
 
 def _waiting_for_password(proc: subprocess.Popen) -> bool:
@@ -211,6 +214,8 @@ def _cancel(proc: subprocess.Popen, reason: str) -> bool:
     try:
         proc.terminate()
     except (ProcessLookupError, PermissionError):
+        # Answered in between: it exec'd the command as root (or exited).
+        proc.atropa_cancelled = ""  # type: ignore[attr-defined]
         return False
     return True
 
@@ -229,10 +234,12 @@ def cancel_prompts() -> int:
     return sum(1 for proc in procs if _cancel(proc, "The password prompt was cancelled."))
 
 
-def _raise_if_cancelled(proc: subprocess.Popen) -> None:
+def _cancelled_reason(proc: subprocess.Popen, returncode: int | None) -> str:
+    """Why the run was cancelled - only if our SIGTERM is what ended it; otherwise ""."""
+    import signal
+
     reason = getattr(proc, "atropa_cancelled", "")
-    if reason:
-        raise PromptCancelled(reason)
+    return reason if reason and returncode == -signal.SIGTERM else ""
 
 
 def _subprocess_run(argv: list[str], input=None, capture_output=True, text=True, timeout=None):  # noqa: A002
@@ -263,7 +270,9 @@ def _subprocess_run(argv: list[str], input=None, capture_output=True, text=True,
         raise
     finally:
         _untrack(proc)
-    _raise_if_cancelled(proc)
+    reason = _cancelled_reason(proc, proc.returncode)
+    if reason:
+        return SimpleNamespace(returncode=CANCELLED_RETURNCODE, stdout="", stderr=reason)
     return SimpleNamespace(returncode=proc.returncode, stdout=stdout, stderr=stderr)
 
 
@@ -456,10 +465,10 @@ def _run_streaming(argv: list[str], on_line: Callable[[str], None], input_text: 
         raise PrivilegeError(f"Command timed out after {timeout}s: {' '.join(argv)}") from exc
     _untrack(proc)
     reader.join(timeout=5)  # whatever it printed right before exiting
-    _raise_if_cancelled(proc)
+    reason = _cancelled_reason(proc, returncode)
 
     output = "\n".join(lines)
-    result = CommandResult(returncode, output, "")
+    result = CommandResult(CANCELLED_RETURNCODE, output, reason) if reason else CommandResult(returncode, output, "")
     if not result.ok:
         logger.warning("FAILED (%s): %s", result.returncode, output[-500:])
     return result

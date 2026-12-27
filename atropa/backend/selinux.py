@@ -187,24 +187,46 @@ def set_mode(enforcing: bool, persistent: bool = True) -> CommandResult:
     return result
 
 
+BOOLEANS_DIR = Path("/sys/fs/selinux/booleans")
+
+
 class BooleansUnreadable(RuntimeError):
     """getsebool couldn't read the booleans: the loaded policy doesn't let this account."""
 
 
+class BooleanList(list):
+    """list_booleans()'s result; `unreadable` counts booleans the policy wouldn't let getsebool read."""
+
+    unreadable = 0
+
+
+def _boolean_count() -> int:
+    try:
+        return len(os.listdir(BOOLEANS_DIR))
+    except OSError:
+        return 0
+
+
 def list_booleans(filter_text: str = "") -> list[SelinuxBoolean]:
     """
-    The booleans and their values. Raises BooleansUnreadable when getsebool
-    fails - under a policy that doesn't let this account read
-    /sys/fs/selinux/booleans (a confined staff user, say), an empty list
-    read as "this policy has no booleans".
+    The booleans and their values. `getsebool -a` skips each boolean it may
+    not read (EACCES) without a word and still exits 0 (libselinux
+    getsebool.c), so a confined account the policy doesn't let read them
+    used to get an empty list - "this policy has no booleans". The number
+    of names in /sys/fs/selinux/booleans tells: none read raises
+    BooleansUnreadable, some missing sets `.unreadable`. Counts, not names:
+    getsebool prints selinux_boolean_sub() substitutions.
     """
     if not is_available() or not shutil.which("getsebool"):
-        return []
+        return BooleanList()
     result = run_unprivileged(["getsebool", "-a"])
-    if not result.ok or (not result.stdout.strip() and result.stderr.strip()):
-        detail = (result.stderr.strip().splitlines() or ["getsebool -a failed"])[0]
+    total = _boolean_count()
+    parsed = [line for line in result.stdout.splitlines() if re.match(r"^\S+\s*-->\s*\w+", line)]
+    if not result.ok or (total and not parsed):
+        detail = (result.stderr.strip().splitlines() or [f"none of the {total} could be read"])[0]
         raise BooleansUnreadable(f"This account can't read SELinux booleans under the loaded policy ({detail})")
-    booleans = []
+    booleans = BooleanList()
+    booleans.unreadable = max(0, total - len(parsed))
     for line in result.stdout.strip().splitlines():
         # format: "name --> on" or "name --> on, pending: off"
         m = re.match(r"^(\S+)\s*-->\s*(\w+)", line)

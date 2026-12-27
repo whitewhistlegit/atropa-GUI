@@ -1485,10 +1485,20 @@ def test_pending_modules_are_listed_without_root(fake_run, fake_which, module_di
     assert not any(call[0] in ("pkexec", "sudo") for call in fake_run.calls)
 
 
-def test_unreadable_booleans_say_so_instead_of_an_empty_list(fake_run, fake_which, monkeypatch):
+def test_unreadable_booleans_say_so_instead_of_an_empty_list(fake_run, fake_which, monkeypatch, tmp_path):
+    """getsebool -a skips each boolean it may not read and still exits 0, silent."""
     monkeypatch.setattr(selinux, "is_available", lambda: True)
     fake_which.add("getsebool")
-    fake_run.set_response(["getsebool", "-a"], returncode=1,
-                          stderr="Error getting active value for abrt_anon_write\n")
-    with pytest.raises(selinux.BooleansUnreadable, match="can't read SELinux booleans"):
+    booleans = tmp_path / "booleans"
+    booleans.mkdir()
+    for name in ("abrt_anon_write", "secure_mode_policyload", "ssh_sysadm_login"):
+        (booleans / name).write_text("0 0")
+    monkeypatch.setattr(selinux, "BOOLEANS_DIR", booleans)
+
+    fake_run.set_response(["getsebool", "-a"], returncode=0, stdout="", stderr="")
+    with pytest.raises(selinux.BooleansUnreadable, match="none of the 3"):
         selinux.list_booleans()
+
+    fake_run.set_response(["getsebool", "-a"], stdout="abrt_anon_write --> off\nssh_sysadm_login --> on\n")
+    result = selinux.list_booleans()
+    assert [b.name for b in result] == ["abrt_anon_write", "ssh_sysadm_login"] and result.unreadable == 1

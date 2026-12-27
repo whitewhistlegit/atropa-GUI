@@ -9,7 +9,7 @@ design specs, kept for the reasoning behind decisions - is in
 code, this file is.
 
 Size: **about 27,000 lines of Python - 46 backend modules, 34 pages plus
-the plugin page, and the root helper - and a 1,720-test pytest suite
+the plugin page, and the root helper - and a 1,721-test pytest suite
 (about 15,400 lines).**
 
 **Contents:** 1. Architecture · 2. Module reference (2a Core, 2b Security,
@@ -91,8 +91,10 @@ signalled; afterwards it runs as root and isn't touched. Once one has
 waited two seconds the main window shows a banner with Cancel
 (`privilege.cancel_prompts()`), and one nobody answers within
 `AUTH_TIMEOUT` (two minutes - no polkit agent, a dialog behind another
-window) is cancelled on its own. Either way the call raises
-`PromptCancelled` instead of hanging its page.
+window) is cancelled on its own. Either way the call returns a failed
+result with pkexec's own code for a dismissed dialog (126), so every
+caller's `.ok` path - its rollback included - runs as for a dismissed
+dialog; a prompt answered before the signal lands isn't reported cancelled.
 
 **No page asks for a password just by opening.** Every polkit prompt counts
 toward faillock, and Cancel counts as a failure, so a page that prompted
@@ -1750,7 +1752,7 @@ Pages that need fresh data have their own Refresh/Re-scan button.
 
 ## 4. Testing
 
-**The suite**: `tests/`, 1,720 tests in 58 files - one `test_<module>.py`
+**The suite**: `tests/`, 1,721 tests in 58 files - one `test_<module>.py`
 per backend module plus the helper (`test_helper.py`,
 `test_helper_backups.py`, `test_helper_shapes.py`), `test_resources.py`,
 `test_stock_configs.py`, `test_te_lint.py` and the GTK smoke test - run with
