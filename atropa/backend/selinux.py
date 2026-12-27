@@ -45,15 +45,102 @@ def store_marker_candidates() -> list[Path]:
     return candidates
 
 
+# Managed store mode for every account on the machine, switched from the
+# SELinux page: the per-user marker above is only seen by its own user, so a
+# second account (a staff test user, say) still got live installs. Root-owned;
+# writing it goes through the helper's ask tier.
+SYSTEM_STORE_MODE = Path("/etc/atropa/store-managed.conf")
+
+
+def system_store_mode() -> bool:
+    """True when /etc/atropa/store-managed.conf says enabled=yes."""
+    try:
+        text = SYSTEM_STORE_MODE.read_text(encoding="utf-8")
+    except OSError:
+        return False
+    values = [line.split("=", 1)[1].strip().lower() for line in text.splitlines() if line.strip().startswith("enabled=")]
+    return bool(values) and values[-1] == "yes"
+
+
+def set_system_store_mode(enabled: bool) -> CommandResult:
+    """Switch managed store mode for every account (asks for the password each time)."""
+    made = run_privileged(["mkdir", "-p", str(SYSTEM_STORE_MODE.parent)])
+    if not made.ok:
+        return made
+    return run_privileged(["tee", str(SYSTEM_STORE_MODE)],
+                          input_text=f"# Written by Atropa: refuse module installs from Atropa\nenabled={'yes' if enabled else 'no'}\n")
+
+
 def store_marker() -> Path | None:
-    """The store-managed marker, if it exists - checked as the user (the helper's HOME is root's)."""
+    """
+    What makes this system store-managed, if anything: the user's marker
+    (checked as the user - the helper's HOME is root's), else the
+    system-wide store mode.
+    """
     for path in store_marker_candidates():
         try:
             if path.is_file():
                 return path
         except OSError:
             continue
-    return None
+    return SYSTEM_STORE_MODE if system_store_mode() else None
+
+
+def user_store_marker() -> Path | None:
+    """The policy tooling's own per-user marker - which the store-mode switch can't turn off."""
+    marker = store_marker()
+    return marker if marker is not None and marker != SYSTEM_STORE_MODE else None
+
+
+# -- foreign modules -------------------------------------------------------------
+
+def tree_module_names(tree_root: str) -> set[str]:
+    """
+    Every module a policy tree installs: "base" plus each `name = module`
+    line of its policy/modules.conf - the same set refpolicy-atropa's
+    store_tree_modules() builds. Empty when the tree has no modules.conf.
+    """
+    try:
+        text = (Path(tree_root) / "policy/modules.conf").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return set()
+    names = {m.group(1) for m in re.finditer(r"^(\S+) = module$", text, re.M)}
+    return names | {"base"} if names else set()
+
+
+def foreign_modules(tree_root: str, loaded: set[str] | None = None) -> list[str]:
+    """
+    Loaded modules the tree doesn't install - what a store install refuses
+    to install over. `loaded` is semodule -l's names (root); without it they
+    are read now, and a failed read raises rather than counting nothing as
+    foreign. Raises ValueError when the tree has no modules.conf to compare with.
+    """
+    tree = tree_module_names(tree_root)
+    if not tree:
+        raise ValueError(f"{tree_root} has no policy/modules.conf to tell its modules from foreign ones")
+    installed = set(list_semodules()) if loaded is None else set(loaded)
+    return sorted(installed - tree)
+
+
+def remove_foreign_modules(names: list[str], tree_root: str) -> CommandResult:
+    """
+    Remove foreign modules in one semodule transaction with -n: out of the
+    store now, out of the running policy at the next boot or policy rebuild.
+    The foreign set is read again here, and any name that isn't in it -
+    a tree module above all - is refused before anything runs.
+    """
+    if not names:
+        raise ValueError("No modules to remove")
+    current = set(foreign_modules(tree_root))
+    refused = sorted(set(names) - current)
+    if refused:
+        raise ValueError(f"Not foreign to {tree_root} (or no longer installed): {', '.join(refused)}")
+    for name in names:
+        _validate_module_name(name)
+    argv = ["semodule", "-n"]
+    for name in sorted(set(names)):
+        argv += ["-r", name]
+    return run_privileged(argv)
 
 
 STORE_MANAGED_HEADING = "Policy changes go through the policy store"

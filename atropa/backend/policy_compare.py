@@ -1,0 +1,133 @@
+"""
+atropa.backend.policy_compare
+-------------------------------
+What a policy build would change, linted: Build Policy's "Compare with the
+running policy".
+
+Linting a whole policy tree's .te files is noise - they're mostly interface
+calls te_lint can't expand, and upstream modules legitimately hold access
+it calls dangerous. The useful question is what installing the build would
+*add*. So the tree's built modules are linked and expanded into a binary
+policy (semodule_link/semodule_expand, as the user, in a private temp dir),
+sediff compares it with the running policy, and the allow rules the build
+adds - already expanded, raw statements - go through te_lint's dangerous
+checks only. Everything runs niced and unprivileged: it's slow on whole
+policies, and none of it needs root.
+"""
+
+from __future__ import annotations
+
+import glob
+import os
+import re
+import shutil
+import tempfile
+from collections.abc import Callable
+from dataclasses import dataclass, field
+
+from . import te_lint
+from .privilege import CommandResult, run_unprivileged_streaming
+
+RUNNING_POLICY = "/sys/fs/selinux/policy"
+
+_HEADER = re.compile(r"^(?P<name>[A-Za-z][A-Za-z ]*?)\s*\((?P<added>\d+)\s*Added,\s*(?P<removed>\d+)\s*Removed"
+                     r"(?:,\s*(?P<modified>\d+)\s*Modified)?\)\s*$")
+_RULE = re.compile(r"^\s*([+*])\s*(allow\s+\S+\s+\S+\s*:\s*\S+\s+(?:\{[^}]*\}|\S+))\s*;?")
+
+
+@dataclass
+class Comparison:
+    ok: bool
+    error: str = ""
+    sections: dict = field(default_factory=dict)  # section name -> (added, removed, modified)
+    added_rules: list = field(default_factory=list)  # "allow a b:c { p };" the build adds
+    findings: list = field(default_factory=list)  # te_lint dangerous findings for added_rules
+    built_from: int = 0  # modules linked
+
+
+def added_allow_rules(sediff_text: str) -> list[str]:
+    """
+    Allow rules the second policy adds: "+" entries of sediff's Allow Rules
+    section, and for "*" (modified) entries only the permissions marked
+    "+" - a permission the build drops isn't something it grants.
+    """
+    rules, in_allow = [], False
+    for line in sediff_text.splitlines():
+        header = _HEADER.match(line.strip())
+        if header:
+            in_allow = header.group("name") == "Allow Rules"
+            continue
+        if not in_allow:
+            continue
+        m = _RULE.match(line)
+        if not m:
+            continue
+        mark, rule = m.groups()
+        if mark == "+":
+            rules.append(_normal_rule(rule))
+            continue
+        head, _, perms = rule.partition("{")
+        added = [p[1:] for p in perms.rstrip("}").split() if p.startswith("+") and len(p) > 1]
+        if added:
+            rules.append(f"{head.strip()} {{ {' '.join(added)} }};")
+    return rules
+
+
+def _normal_rule(rule: str) -> str:
+    rule = re.sub(r"\[[^\]]*\]", "", rule)  # conditional markers sediff appends
+    return rule.strip().rstrip(";") + ";"
+
+
+def section_counts(sediff_text: str) -> dict:
+    counts = {}
+    for line in sediff_text.splitlines():
+        m = _HEADER.match(line.strip())
+        if m:
+            counts[m.group("name")] = (int(m.group("added")), int(m.group("removed")), int(m.group("modified") or 0))
+    return counts
+
+
+def _nice(argv: list[str]) -> list[str]:
+    return ["nice", "-n", "10", *argv] if shutil.which("nice") else argv
+
+
+def compare_build(tree_root: str, on_line: Callable[[str], None], running: str = RUNNING_POLICY) -> Comparison:
+    """
+    Link and expand the tree's built modules, sediff them against the
+    running policy, and lint the allow rules the build adds. Nothing is
+    installed and nothing needs root.
+    """
+    for tool in ("semodule_link", "semodule_expand", "sediff"):
+        if not shutil.which(tool):
+            return Comparison(False, f"'{tool}' isn't installed (semodule-utils / setools)")
+    base = os.path.join(tree_root, "base.pp")
+    if not os.path.isfile(base):
+        return Comparison(False, "The tree has no base.pp: build it first (Build above)")
+    modules = sorted(p for p in glob.glob(os.path.join(tree_root, "*.pp")) if os.path.basename(p) != "base.pp")
+    with tempfile.TemporaryDirectory(prefix="atropa-compare-") as work:
+        linked, expanded = os.path.join(work, "linked.pp"), os.path.join(work, "build.policy")
+        on_line(f"Linking base.pp and {len(modules)} modules…")
+        result = run_unprivileged_streaming(_nice(["semodule_link", "-o", linked, base, *modules]),
+                                            lambda _l: None, timeout=900)
+        if not result.ok:
+            return Comparison(False, _last(result, "semodule_link failed"))
+        on_line("Expanding into a binary policy…")
+        result = run_unprivileged_streaming(_nice(["semodule_expand", linked, expanded]), on_line, timeout=900)
+        if not result.ok:
+            return Comparison(False, _last(result, "semodule_expand failed"))
+        on_line(f"Comparing with {running} (sediff - this takes a while)…")
+        lines: list[str] = []
+        result = run_unprivileged_streaming(_nice(["sediff", running, expanded]), lines.append, timeout=1800)
+    text = "\n".join(lines)
+    counts = section_counts(text)
+    if result.returncode not in (0, 1) or (result.returncode == 1 and not counts):
+        return Comparison(False, _last(result, "sediff failed"))  # 1 is "they differ"; anything else failed
+    added = added_allow_rules(text)
+    findings = [f for f in te_lint.lint("\n".join(added) + "\n") if f.severity == te_lint.DANGEROUS] if added else []
+    on_line(f"{len(added)} allow rule(s) added, {len(findings)} dangerous finding(s)")
+    return Comparison(True, sections=counts, added_rules=added, findings=findings, built_from=len(modules) + 1)
+
+
+def _last(result: CommandResult, fallback: str) -> str:
+    lines = [line for line in (result.stdout + "\n" + result.stderr).splitlines() if line.strip()]
+    return lines[-1].strip() if lines else fallback

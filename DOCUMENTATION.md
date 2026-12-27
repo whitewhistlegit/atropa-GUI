@@ -8,8 +8,8 @@ design specs, kept for the reasoning behind decisions - is in
 [`docs/HISTORY.md`](docs/HISTORY.md); it isn't kept up to date with the
 code, this file is.
 
-Size: **about 27,000 lines of Python - 46 backend modules, 34 pages plus
-the plugin page, and the root helper - and a 1,722-test pytest suite
+Size: **about 27,000 lines of Python - 47 backend modules, 34 pages plus
+the plugin page, and the root helper - and a 1,731-test pytest suite
 (about 15,400 lines).**
 
 **Contents:** 1. Architecture · 2. Module reference (2a Core, 2b Security,
@@ -970,6 +970,27 @@ the file's existence counts - its contents aren't kept current - and it is
 checked in the GUI process at click time (the helper's HOME is root's, and
 the marker can appear while Atropa is open). Without it, nothing changes.
 
+**Managed store mode** (the SELinux page's Policy store row) does the same
+for every account: `/etc/atropa/store-managed.conf` (`enabled=yes`,
+root-owned, `selinux.SYSTEM_STORE_MODE`) is read by `store_marker()`
+alongside the per-user marker, which only its own user sees. The switch is
+locked; unlocking asks for the password (`privilege.authenticate()`),
+flipping it writes the file through the helper's ask tier (the password
+again), and it locks itself afterwards. While the tooling's own marker
+exists the switch shows on and can't be unlocked - only that tooling
+removes its marker.
+
+**Foreign modules** (SELinux: Modules, once Check has listed what's loaded):
+loaded modules the running policy's source tree doesn't install - `semodule
+-l` minus `base` and every `name = module` line of the tree's
+`policy/modules.conf`, as refpolicy-atropa's `store_tree_modules` computes
+it - are what a store install refuses to install over.
+`remove_foreign_modules()` reads the set again, refuses any name outside
+it (a tree module above all), and removes the rest in one `semodule -n -r
+… -r …` transaction: out of the store now, out of the running policy at
+the next boot or policy rebuild. A failed `semodule -l` raises rather than
+counting nothing as foreign.
+
 - **SELinux** (`pages/selinux.py`) - configuration only: status, enforcing mode (lock + confirm),
   relabel, restorecon, booleans, and a row that opens Denials.
 - **SELinux: Denials** (`pages/selinux_review.py`) - an `Adw.NavigationSplitView`.
@@ -1328,7 +1349,19 @@ copied out.
   existing rule for the same target and class. scratch's gamepad controls
   weren't ported.
 
-### Custom Reference Policy build (`refpolicy_build.py` / `pages/refpolicy_build.py`)
+### Custom Reference Policy build (`refpolicy_build.py`, `policy_compare.py` / `pages/refpolicy_build.py`)
+
+**Compare with the running policy** (`policy_compare.compare_build()`):
+links and expands the tree's built `.pp` files into a binary policy
+(`semodule_link`/`semodule_expand`), diffs it against
+`/sys/fs/selinux/policy` with `sediff`, and runs te_lint's dangerous
+checks on the allow rules the build would add - sediff's "+" entries,
+and the "+"-marked permissions of modified ones (`added_allow_rules()`).
+Linting the tree's `.te` files instead would be noise: they're mostly
+interface calls te_lint can't expand, and upstream modules legitimately
+hold access it calls dangerous. Everything runs niced, as the user, in a
+private temp dir; on this tree it takes about half a minute. The result
+groups findings by message.
 Builds/installs/activates a user-maintained refpolicy fork (e.g. Arch-
 specific paths/contexts fixed upstream) - never an AUR package build,
 that stays the existing "install it yourself first" posture. Only
@@ -1755,7 +1788,7 @@ Pages that need fresh data have their own Refresh/Re-scan button.
 
 ## 4. Testing
 
-**The suite**: `tests/`, 1,722 tests in 58 files - one `test_<module>.py`
+**The suite**: `tests/`, 1,731 tests in 59 files - one `test_<module>.py`
 per backend module plus the helper (`test_helper.py`,
 `test_helper_backups.py`, `test_helper_shapes.py`), `test_resources.py`,
 `test_stock_configs.py`, `test_te_lint.py` and the GTK smoke test - run with

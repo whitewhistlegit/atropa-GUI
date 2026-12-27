@@ -600,3 +600,15 @@ def test_shadow_status_takes_no_arguments():
 def test_cat_can_no_longer_read_shadow():
     with pytest.raises(helper.Refused):
         helper.validate_command(["cat", "/etc/shadow"])
+
+
+def test_semodule_removes_several_modules_in_one_no_reload_transaction():
+    tier, args = helper.validate_command(["semodule", "-n", "-r", "foo", "-r", "bar"])
+    assert (tier, args) == (helper.ASK, ["-n", "-r", "foo", "-r", "bar"])
+    for bad in (["-n", "-r"], ["-n", "-r", "foo", "-i", "x.pp"], ["-n", "-r", "foo", "bar"], ["-n", "-r", "../x"]):
+        with pytest.raises(helper.Refused):
+            helper.validate_command(["semodule", *bad])
+
+
+def test_turning_store_mode_off_asks_for_the_password_every_time():
+    assert helper.needs_fresh_auth(["tee", "/etc/atropa/store-managed.conf"])
