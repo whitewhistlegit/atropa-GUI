@@ -121,9 +121,15 @@ def tree_checkout(tree_root: str) -> str:
     shown before anything is removed. "" when the tree isn't a git checkout.
     """
     def git(*args: str) -> CommandResult:
-        # No worktree command: `git status` would run the repository's own
-        # clean filters and fsmonitor (config the tree controls).
-        return run_unprivileged(["git", "-c", "core.fsmonitor=false", "-C", tree_root, *args], timeout=15)
+        # Read-only and local only. No worktree command: `git status` would
+        # run the repository's own clean filters and fsmonitor (config the
+        # tree controls). No fetching: in a partial clone a missing object
+        # is fetched on demand through the repo's configured transport, so
+        # lazy fetch is off and no protocol is allowed - a missing blob then
+        # fails, which reads as "uncommitted changes".
+        return run_unprivileged(["env", "GIT_NO_LAZY_FETCH=1", "GIT_ALLOW_PROTOCOL=", "GIT_TERMINAL_PROMPT=0",
+                                 "git", "-c", "core.fsmonitor=false", "-c", "core.sshCommand=false",
+                                 "-C", tree_root, *args], timeout=15)
 
     commit = git("rev-parse", "--short", "HEAD")
     if not commit.ok or not commit.stdout.strip():

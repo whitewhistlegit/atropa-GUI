@@ -1550,7 +1550,8 @@ def test_removing_foreign_modules_rechecks_and_never_touches_the_trees(tmp_path,
 
 def test_tree_checkout_names_branch_commit_and_a_dirty_modules_conf(fake_run, tmp_path):
     root = str(tmp_path)
-    git = ["git", "-c", "core.fsmonitor=false", "-C", root]
+    git = ["env", "GIT_NO_LAZY_FETCH=1", "GIT_ALLOW_PROTOCOL=", "GIT_TERMINAL_PROMPT=0",
+           "git", "-c", "core.fsmonitor=false", "-c", "core.sshCommand=false", "-C", root]
     (tmp_path / "policy").mkdir()
     (tmp_path / "policy/modules.conf").write_text("ssh = module\n")
     fake_run.set_response([*git, "rev-parse", "--short"], stdout="abc1234\n")
