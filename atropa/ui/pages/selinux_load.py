@@ -104,7 +104,7 @@ class SelinuxLoadPage(BasePage):
         self.foreign_btn.connect("clicked", self._on_remove_foreign)
         self.foreign_row.add_suffix(self.foreign_btn)
         self.loaded_group.add(self.foreign_row)
-        self._foreign: tuple[str, list[str]] | None = None  # (tree root, names)
+        self._foreign: tuple[str, list[str], str] | None = None  # (tree root, names, branch@commit)
         self._installed_rows: list = []
         self._pending_rows: list = []
 
@@ -184,9 +184,12 @@ class SelinuxLoadPage(BasePage):
         return False
 
     def _on_remove_module(self, _btn: Gtk.Button, module_name: str) -> None:
+        when = ("At the next boot or policy rebuild (this store is managed, so it isn't reloaded now), anything it "
+                "allowed goes back to being denied." if selinux.store_marker() is not None
+                else "Anything it allowed will go back to being denied.")
         self.confirm(
             f"Remove policy module '{module_name}'?",
-            "Anything it allowed will go back to being denied. Its files stay, so it can be reinstalled.",
+            f"{when} Its files stay, so it can be reinstalled.",
             "Remove",
             lambda: self.run_action(lambda: selinux.remove_semodule(module_name), self.handle_command_result),
         )
@@ -278,7 +281,7 @@ class SelinuxLoadPage(BasePage):
         if source.kind != "tree":
             return None  # only a tree has a modules.conf to tell its modules from others
         try:
-            return source.root, selinux.foreign_modules(source.root, loaded)
+            return source.root, selinux.foreign_modules(source.root, loaded), selinux.tree_checkout(source.root)
         except ValueError:
             return None
 
@@ -291,22 +294,26 @@ class SelinuxLoadPage(BasePage):
                 self.foreign_row.set_subtitle(esc(f"Every loaded module comes from {self._foreign[0]}"))
                 self.foreign_btn.set_visible(False)
             return False
-        root, names = self._foreign
+        root, names, checkout = self._foreign
         self.foreign_row.set_visible(True)
         self.foreign_btn.set_visible(True)
         self.foreign_row.set_title(f"{len(names)} foreign module(s)")
-        self.foreign_row.set_subtitle(esc(f"Loaded, but not from {root}: {', '.join(names)}"))
+        where = f"{root} ({checkout})" if checkout else root
+        self.foreign_row.set_subtitle(esc(f"Loaded, but not in {where}: {', '.join(names)}"))
         return False
 
     def _on_remove_foreign(self, _btn) -> None:
         if not self._foreign or not self._foreign[1]:
             return
-        root, names = self._foreign
+        root, names, checkout = self._foreign
+        basis = f"{root} at {checkout}" if checkout else f"{root} (not a git checkout)"
         self.confirm(
             f"Remove {len(names)} foreign module(s)?",
             f"Removes {', '.join(names)} from the policy store in one transaction. They stay loaded until the next "
-            "boot or the next policy rebuild (a boolean change made here included). Your tree's own modules are "
-            "never touched - the list is checked again before anything runs. Back up the store first if you can.",
+            "boot or the next policy rebuild (a boolean change made here included).\n\n"
+            f"Foreign means: not listed in {basis}. If that checkout isn't the one the store was installed from - "
+            "another branch, an older commit - a module listed here may be one the store needs. Files labeled with "
+            "these modules' types become unlabeled_t after the next boot. Back up the store first if you can.",
             "Remove for Next Boot",
             lambda: self.run_action(lambda: selinux.remove_foreign_modules(names, root), self.handle_command_result),
         )

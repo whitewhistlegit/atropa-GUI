@@ -104,8 +104,46 @@ def tree_module_names(tree_root: str) -> set[str]:
         text = (Path(tree_root) / "policy/modules.conf").read_text(encoding="utf-8", errors="replace")
     except OSError:
         return set()
-    names = {m.group(1) for m in re.finditer(r"^(\S+) = module$", text, re.M)}
+    # As refpolicy's Makefile reads it: awk '/^[[:blank:]]*[[:alpha:]]/{ if ($3 == "module") print $1 }'.
+    names = set()
+    for line in text.splitlines():
+        fields = line.split()
+        if len(fields) >= 3 and fields[0][:1].isalpha() and fields[2] == "module":
+            names.add(fields[0])
     return names | {"base"} if names else set()
+
+
+def tree_checkout(tree_root: str) -> str:
+    """
+    "branch@commit" of the tree, plus a warning when policy/modules.conf has
+    uncommitted changes - what "foreign" is computed from. Another branch or
+    an older commit can list a real installed module as foreign; this is
+    shown before anything is removed. "" when the tree isn't a git checkout.
+    """
+    def git(*args: str) -> CommandResult:
+        # Read-only and local only. No worktree command: `git status` would
+        # run the repository's own clean filters and fsmonitor (config the
+        # tree controls). No fetching: in a partial clone a missing object
+        # is fetched on demand through the repo's configured transport, so
+        # lazy fetch is off and no protocol is allowed - a missing blob then
+        # fails, which reads as "uncommitted changes".
+        return run_unprivileged(["env", "GIT_NO_LAZY_FETCH=1", "GIT_ALLOW_PROTOCOL=", "GIT_TERMINAL_PROMPT=0",
+                                 "git", "-c", "core.fsmonitor=false", "-c", "core.sshCommand=false",
+                                 "-C", tree_root, *args], timeout=15)
+
+    commit = git("rev-parse", "--short", "HEAD")
+    if not commit.ok or not commit.stdout.strip():
+        return ""
+    branch = git("rev-parse", "--abbrev-ref", "HEAD").stdout.strip() or "detached"
+    text = f"{branch}@{commit.stdout.strip()}"
+    committed = git("cat-file", "blob", "HEAD:policy/modules.conf")
+    try:
+        on_disk = (Path(tree_root) / "policy/modules.conf").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        on_disk = None
+    if not committed.ok or committed.stdout != on_disk:
+        text += ", with uncommitted changes to policy/modules.conf"
+    return text
 
 
 def foreign_modules(tree_root: str, loaded: set[str] | None = None) -> list[str]:
@@ -748,6 +786,10 @@ def remove_semodule(module_name: str) -> CommandResult:
     record, so you can see what used to be installed and re-enable it later.
     """
     _validate_module_name(module_name)
+    if store_marker() is not None:
+        # A live -r reloads the store's policy mid-session on a store managed
+        # by other tooling: take it out of the store for the next boot instead.
+        return run_privileged(["semodule", "-n", "-r", module_name])
     return run_privileged(["semodule", "-r", module_name])
 
 

@@ -1525,7 +1525,7 @@ def test_setting_store_mode_writes_the_root_file(fake_run):
 
 def _tree_with_modules(tmp_path):
     (tmp_path / "policy").mkdir()
-    (tmp_path / "policy/modules.conf").write_text("# c\nssh = module\napache = module\nfoo = off\n")
+    (tmp_path / "policy/modules.conf").write_text("# c\nssh = module\napache\t=   module  \nfoo = off\n")
     return str(tmp_path)
 
 
@@ -1546,3 +1546,28 @@ def test_removing_foreign_modules_rechecks_and_never_touches_the_trees(tmp_path,
     assert not any("-n" in c for c in fake_run.calls)
     selinux.remove_foreign_modules(["other", "mine"], root)
     assert fake_run.last_call() == ["pkexec", "semodule", "-n", "-r", "mine", "-r", "other"]
+
+
+def test_tree_checkout_names_branch_commit_and_a_dirty_modules_conf(fake_run, tmp_path):
+    root = str(tmp_path)
+    git = ["env", "GIT_NO_LAZY_FETCH=1", "GIT_ALLOW_PROTOCOL=", "GIT_TERMINAL_PROMPT=0",
+           "git", "-c", "core.fsmonitor=false", "-c", "core.sshCommand=false", "-C", root]
+    (tmp_path / "policy").mkdir()
+    (tmp_path / "policy/modules.conf").write_text("ssh = module\n")
+    fake_run.set_response([*git, "rev-parse", "--short"], stdout="abc1234\n")
+    fake_run.set_response([*git, "rev-parse", "--abbrev-ref"], stdout="feature\n")
+    fake_run.set_response([*git, "cat-file"], stdout="ssh = module\n")
+    assert selinux.tree_checkout(root) == "feature@abc1234"
+    fake_run.set_response([*git, "cat-file"], stdout="ssh = off\n")
+    assert selinux.tree_checkout(root) == "feature@abc1234, with uncommitted changes to policy/modules.conf"
+    assert not any("status" in call for call in fake_run.calls)  # no worktree filters or fsmonitor run
+    fake_run.set_response([*git, "rev-parse", "--short"], returncode=128)
+    assert selinux.tree_checkout(root) == ""
+
+
+def test_removing_a_module_on_a_managed_store_waits_for_the_next_boot(fake_run, store_marker):
+    selinux.remove_semodule("mymod")
+    assert fake_run.last_call() == ["pkexec", "semodule", "-r", "mymod"]
+    store_marker.write_text("")
+    selinux.remove_semodule("mymod")
+    assert fake_run.last_call() == ["pkexec", "semodule", "-n", "-r", "mymod"]
