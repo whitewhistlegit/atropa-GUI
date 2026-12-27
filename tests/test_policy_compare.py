@@ -224,3 +224,9 @@ def test_a_modified_users_level_and_range_arent_roles():
           - s0
 """
     assert policy_compare.role_changes(text) == ["user staff_u gains role sysadm_r"]
+
+
+def test_an_attribute_that_cant_be_expanded_fails_closed():
+    found = policy_compare.privileged_entries(["allow foo_t some_attr:process transition;"], [], {"sysadm_t"},
+                                              lambda n: None)
+    assert [f.message for f in found] == ["foo_t may enter some_attr, which couldn't be expanded to check"]

@@ -177,14 +177,18 @@ def _sensitive_types(policy: str) -> set[str] | None:
 
 
 def _attribute_expander(policy: str):
-    """members(name): the types an attribute stands for in `policy` (empty for a plain type), cached."""
-    cache: dict[str, set[str]] = {}
+    """
+    members(name): the types an attribute stands for in `policy` (empty for a
+    plain type), cached; None when seinfo failed - which privileged_entries()
+    reports as dangerous rather than reading as "no members".
+    """
+    cache: dict[str, set[str] | None] = {}
 
-    def members(name: str) -> set[str]:
+    def members(name: str) -> set[str] | None:
         if name not in cache:
             lines: list[str] = []
             result = run_unprivileged_streaming(_nice(["seinfo", "-a", name, "-x", policy]), lines.append, timeout=300)
-            cache[name] = attribute_members("\n".join(lines)) if result.ok else set()
+            cache[name] = attribute_members("\n".join(lines)) if result.ok else None
         return cache[name]
 
     return members
@@ -211,11 +215,17 @@ def privileged_entries(rules: list[str], transitions: list[str], sensitive: set[
         if target in sensitive:
             found.append(te_lint.Finding("to_privileged", te_lint.DANGEROUS,
                                          f"{source} may enter the privileged domain {target}", why, 0))
-        elif expand is not None and (hit := sorted(expand(target) & sensitive)):
-            shown = ", ".join(hit[:6]) + (" …" if len(hit) > 6 else "")
-            found.append(te_lint.Finding("to_privileged", te_lint.DANGEROUS,
-                                         f"{source} may enter {target}, which includes privileged domains: {shown}",
-                                         why, 0))
+        elif expand is not None:
+            members = expand(target)
+            if members is None:  # fail closed: an attribute we couldn't expand may hold anything
+                found.append(te_lint.Finding("to_privileged", te_lint.DANGEROUS,
+                                             f"{source} may enter {target}, which couldn't be expanded to check",
+                                             why, 0))
+            elif hit := sorted(members & sensitive):
+                shown = ", ".join(hit[:6]) + (" …" if len(hit) > 6 else "")
+                found.append(te_lint.Finding("to_privileged", te_lint.DANGEROUS,
+                                             f"{source} may enter {target}, which includes privileged domains: {shown}",
+                                             why, 0))
     for rule in transitions:
         m = re.match(r"type_transition\s+(\S+)\s+(\S+)\s*:\s*process\s+(\S+);", rule)
         if m and m.group(3) in sensitive:
