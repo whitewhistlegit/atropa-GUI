@@ -9,9 +9,9 @@ calls te_lint can't expand, and upstream modules legitimately hold access
 it calls dangerous. The useful question is what installing the build would
 *add*. So the tree's built modules are linked and expanded into a binary
 policy (semodule_link/semodule_expand, as the user, in a private temp dir),
-sediff compares it with the running policy, and the allow rules the build
-adds - already expanded, raw statements - go through te_lint's dangerous
-checks only. Everything runs niced and unprivileged: it's slow on whole
+sediff compares it with the running policy, and the allow and
+type_transition rules the build adds - already expanded, raw statements -
+go through te_lint's dangerous checks only. Everything runs niced and unprivileged: it's slow on whole
 policies, and none of it needs root.
 """
 
@@ -30,7 +30,7 @@ from .privilege import CommandResult, run_unprivileged_streaming
 
 RUNNING_POLICY = "/sys/fs/selinux/policy"
 
-_HEADER = re.compile(r"^(?P<name>[A-Za-z][A-Za-z ]*?)\s*\((?P<added>\d+)\s*Added,\s*(?P<removed>\d+)\s*Removed"
+_HEADER = re.compile(r"^(?P<name>[A-Za-z][A-Za-z_ ]*?)\s*\((?P<added>\d+)\s*Added,\s*(?P<removed>\d+)\s*Removed"
                      r"(?:,\s*(?P<modified>\d+)\s*Modified)?\)\s*$")
 _RULE = re.compile(r"^\s*([+*])\s*(allow\s+\S+\s+\S+\s*:\s*\S+\s+(?:\{[^}]*\}|\S+))\s*;?")
 
@@ -47,6 +47,8 @@ class Comparison:
     # sediff: sediff marks only *modified* types ("Added permissive"), and a
     # new module declaring `permissive newapp_t;` shows as a bare "+ newapp_t".
     permissive: list = field(default_factory=list)
+    # type_transition rules the build adds; the process ones are new ways into a domain
+    added_transitions: list = field(default_factory=list)
     built_from: int = 0  # modules linked
     left_out: list = field(default_factory=list)  # built .pp files modules.conf doesn't enable, not compared
 
@@ -100,6 +102,29 @@ def _permissive(policy: str) -> set[str] | None:
     lines: list[str] = []
     result = run_unprivileged_streaming(_nice(["seinfo", "--permissive", policy]), lines.append, timeout=600)
     return permissive_types("\n".join(lines)) if result.ok else None
+
+
+_TRANSITION = re.compile(r"^\s*\+\s*type_transition\s+(\S+)\s+(\S+)\s*:\s*(\S+)\s+([^\s;]+)")
+
+
+def added_transitions(sediff_text: str) -> list[str]:
+    """
+    type_transition rules the second policy adds, as te_lint reads them.
+    sediff writes a named (file name) transition with a bare trailing name,
+    which te_lint's syntax doesn't take - the name doesn't change what a
+    process becomes, so it's left off.
+    """
+    rules, inside = [], False
+    for line in sediff_text.splitlines():
+        header = _HEADER.match(line.strip())
+        if header:
+            inside = header.group("name") == "Type_transition Rules"
+            continue
+        m = _TRANSITION.match(line) if inside else None
+        if m:
+            src, tgt, cls, new = m.groups()
+            rules.append(f"type_transition {src} {tgt}:{cls} {new};")
+    return rules
 
 
 def section_counts(sediff_text: str) -> dict:
@@ -166,12 +191,15 @@ def compare_build(tree_root: str, on_line: Callable[[str], None], running: str =
     if result.returncode not in (0, 1) or (result.returncode == 1 and not counts):
         return Comparison(False, _last(result, "sediff failed"))  # 1 is "they differ"; anything else failed
     added = added_allow_rules(text)
-    findings = [f for f in te_lint.lint("\n".join(added) + "\n") if f.severity == te_lint.DANGEROUS] if added else []
+    transitions = added_transitions(text)
+    linted = added + transitions
+    findings = ([f for f in te_lint.lint("\n".join(linted) + "\n") if f.severity == te_lint.DANGEROUS]
+                if linted else [])
     permissive = sorted(built_permissive - running_permissive)
-    on_line(f"{len(added)} allow rule(s) added, {len(findings)} dangerous finding(s), "
-            f"{len(permissive)} type(s) made permissive")
+    on_line(f"{len(added)} allow rule(s) and {len(transitions)} type transition(s) added, "
+            f"{len(findings)} dangerous finding(s), {len(permissive)} type(s) made permissive")
     return Comparison(True, sections=counts, added_rules=added, findings=findings, built_from=len(modules) + 1,
-                      permissive=permissive, left_out=left_out)
+                      permissive=permissive, left_out=left_out, added_transitions=transitions)
 
 
 def _last(result: CommandResult, fallback: str) -> str:

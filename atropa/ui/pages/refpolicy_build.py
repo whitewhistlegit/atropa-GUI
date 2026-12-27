@@ -206,6 +206,14 @@ class RefpolicyBuildPage(BasePage):
             heading = f"The build makes {len(result.permissive)} type(s) permissive - " + heading
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         box.append(Gtk.Label(label=f"Changed: {changed}", wrap=True, xalign=0, css_classes=["dim-label"]))
+        domain_entries = [t for t in result.added_transitions if ":process " in t]
+        if result.added_transitions:
+            box.append(Gtk.Label(
+                label=f"Type transitions added: {len(result.added_transitions)}, of which {len(domain_entries)} "
+                      "start processes in a domain" + (": " + "; ".join(t.removeprefix("type_transition ").rstrip(";")
+                                                                        for t in domain_entries[:6]) if domain_entries else "")
+                      + (" …" if len(domain_entries) > 6 else ""),
+                wrap=True, xalign=0, max_width_chars=70, css_classes=["dim-label"]))
         if result.left_out:
             box.append(Gtk.Label(
                 label=f"Not compared - built, but not enabled in modules.conf: {', '.join(result.left_out[:12])}"

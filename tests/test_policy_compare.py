@@ -98,3 +98,30 @@ def test_compare_refuses_when_an_enabled_module_wasnt_built(tmp_path, fake_which
     (tree / "b.pp").unlink()
     result = policy_compare.compare_build(str(tree), lambda _l: None)
     assert not result.ok and "b" in result.error
+
+
+TRANSITIONS = """Type_transition Rules (3 Added, 1 Removed, 0 Modified)
+   Added Type_transition Rules: 3
+      + type_transition belladonna_t belladonna_var_lib_t:dir belladonna_aide_var_lib_t aide;
+      + type_transition foo_t foo_exec_t:process unconfined_t;
+      + type_transition bar_t bar_exec_t:process bar_child_t; [ bar_bool ]:True
+   Removed Type_transition Rules: 1
+      - type_transition a_t b_t:process c_t;
+"""
+
+
+def test_added_transitions_drop_the_object_name_te_lint_cant_read():
+    assert policy_compare.added_transitions(TRANSITIONS) == [
+        "type_transition belladonna_t belladonna_var_lib_t:dir belladonna_aide_var_lib_t;",
+        "type_transition foo_t foo_exec_t:process unconfined_t;",
+        "type_transition bar_t bar_exec_t:process bar_child_t;",
+    ]
+
+
+def test_a_transition_into_unconfined_is_dangerous_and_names_parse_cleanly():
+    from atropa.backend import te_lint
+
+    findings = te_lint.lint("\n".join(policy_compare.added_transitions(TRANSITIONS)) + "\n")
+    dangerous = [f.message for f in findings if f.severity == te_lint.DANGEROUS]
+    assert any("unconfined_t" in m for m in dangerous)
+    assert not any("Couldn't read" in m for m in dangerous)  # the named transition parsed
