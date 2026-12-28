@@ -105,6 +105,16 @@ list.atropa-nav > row.nav-empty-row:hover {
   color: alpha(@window_fg_color, 0.42);
 }
 
+/* Group headers fold their group: a brighter label on hover says so (the pointer cursor is set in code). */
+list.atropa-nav > row.nav-section-row:hover .nav-section-label,
+list.atropa-nav > row.nav-section-row:hover .nav-section-chevron {
+  color: alpha(@window_fg_color, 0.75);
+}
+
+.nav-section-chevron {
+  color: alpha(@window_fg_color, 0.35);
+}
+
 list.atropa-nav > row.nav-empty-row {
   min-height: 0;
   margin: 8px 8px;

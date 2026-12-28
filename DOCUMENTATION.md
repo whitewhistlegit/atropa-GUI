@@ -62,16 +62,23 @@ examples/plugins/             annotated plugin manifest (parsed by a test)
 
 The sidebar (`MODULES` in `main_window.py`), by section:
 
-- **Core**: Package Management, System, Network, Services, Bootloader,
-  Kernels, Users & Groups
+- **Software**: Package Management, Flatpak, Mirrors, Config Changes,
+  Package History, Snapshots
+- **System**: System, Network, Services, Users & Groups, Power
+- **Boot & Hardware**: Bootloader, Kernels, Boot Report, Disk Health, Firmware
 - **Security**: Security Quick Setup, Security Profiles, Security,
   Hardening, Encryption & Secure Boot, Compliance Report, Inventory &
-  Hygiene, File Integrity, AppArmor, SELinux, SELinux: Modules, SELinux:
+  Hygiene, File Integrity
+- **Access Control**: AppArmor, SELinux, SELinux: Modules, SELinux:
   Denials, SELinux: Build Policy, SELinux: Dev
-- **Maintenance**: Config Changes, Package History, Snapshots, Boot Report,
-  Disk Health, Firmware, Mirrors, Power, Flatpak, Dependencies, Add-ons,
-  Activity & Backups
+- **Atropa**: Dependencies, Add-ons, Activity & Backups
 - **Extensions**: one entry per enabled plugin
+
+A group header folds its group. Folded groups are kept in
+`~/.config/atropa/sidebar.json` (`$XDG_CONFIG_HOME` if set); the page
+you're on stays listed in a folded group, and search ignores folding.
+The module reference below keeps its older Core / Security / Maintenance
+chapters.
 
 ### Why the backend/ui split exists
 `backend/*.py` has **zero GTK imports**. Every function is a plain Python
