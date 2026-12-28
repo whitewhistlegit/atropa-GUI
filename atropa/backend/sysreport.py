@@ -204,11 +204,12 @@ def mount_options(options: str) -> str:
 
 
 def _source_kind(source: str) -> str:
-    if "=" in source:
-        return source.split("=", 1)[0]  # UUID, LABEL, PARTUUID, ...
+    tag = source.split("=", 1)[0]
+    if "=" in source and tag in ("UUID", "LABEL", "PARTUUID", "PARTLABEL", "ID"):
+        return tag
     if source.startswith("/dev/"):
         return "device"
-    if source.startswith("//") or ":" in source:
+    if source.startswith("//") or ":" in source or "@" in source:
         return "network"
     return source if source in _PSEUDO_SOURCES else "other"
 
@@ -425,6 +426,12 @@ def denial_line(journal_text: str, auditd_running: bool) -> str:
     return text
 
 
+_SUBCOMMAND_PROGRAMS = frozenset({
+    "nmcli", "systemctl", "pacman", "ufw", "firewall-cmd", "hostnamectl", "timedatectl", "localectl",
+    "fwupdmgr", "flatpak", "snapper", "sbctl", "bootctl", "semanage", "faillock", "usbguard", "make",
+})
+
+
 def _command_shape(command: str) -> str:
     """
     The program and its first argument when that's an option or a plain
@@ -433,8 +440,13 @@ def _command_shape(command: str) -> str:
     """
     words = command.split()
     shape = words[:1]
-    if len(words) > 1 and re.fullmatch(r"-{1,2}[A-Za-z][\w-]*|[a-z][a-z-]{0,24}", words[1]):
-        shape.append(words[1])
+    if len(words) > 1:
+        option = re.fullmatch(r"-{1,2}[A-Za-z][\w-]*", words[1])
+        # A bare word is a subcommand only for programs that have them; for
+        # userdel, groupadd and the like it's the name being changed.
+        subcommand = words[0] in _SUBCOMMAND_PROGRAMS and re.fullmatch(r"[a-z][a-z-]{0,24}", words[1])
+        if option or subcommand:
+            shape.append(words[1])
     if len(words) > len(shape):
         shape.append("...")
     return " ".join(shape)

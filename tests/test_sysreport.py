@@ -229,3 +229,19 @@ def test_the_current_user_is_always_hidden_and_short_names_are_flagged(fake_run,
     assert r.unhidden == {"host"}
     monkeypatch.setattr(sysreport, "SECTIONS", [sysreport.Section("s", "S", "", lambda: ["x"])])
     assert "Not hidden (one letter long): host name." in sysreport.build(["s"], redactor=r)
+
+
+@pytest.mark.parametrize("command, shape", [
+    ("userdel alice", "userdel ..."), ("groupadd project", "groupadd ..."), ("chpasswd", "chpasswd"),
+    ("systemctl restart sshd.service", "systemctl restart ..."), ("usermod -aG wheel alice", "usermod -aG ..."),
+])
+def test_bare_words_are_kept_only_as_subcommands(command, shape):
+    assert sysreport._command_shape(command) == shape
+
+
+@pytest.mark.parametrize("source, kind", [
+    ("UUID=9e35", "UUID"), ("PARTLABEL=root", "PARTLABEL"), ("alice@host:/x=y", "network"),
+    ("secret=thing", "other"), ("sshfs#alice@host:/", "network"), ("/dev/sda1", "device"), ("tmpfs", "tmpfs"),
+])
+def test_fstab_sources_never_echo_anything_but_a_known_tag(source, kind):
+    assert sysreport._source_kind(source) == kind
