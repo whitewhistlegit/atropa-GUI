@@ -385,6 +385,55 @@ def _resolve_privileged_prefix(argv: list[str]) -> list[str]:
     return prefix + [str(HELPER_PATH)]
 
 
+# -- faillock guard ---------------------------------------------------------------
+#
+# Every password prompt counts toward pam_faillock (a cancelled one too), and
+# once the account is locked the prompt that could fix it is refused as
+# well. So before each prompt the caller's own tally is read (no root
+# needed): locked - don't prompt at all; one failure from the lock - ask the
+# UI first (set_prompt_guard). Either refusal reads like a dismissed dialog
+# (126), so callers' rollback paths run.
+
+PROMPT_GUARD_ENABLED = True
+_prompt_guard: Callable[[object], bool] | None = None
+
+
+def set_prompt_guard(fn: Callable[[object], bool] | None) -> None:
+    """fn(tally) -> True to go ahead with a prompt that would lock the account if it failed."""
+    global _prompt_guard
+    _prompt_guard = fn
+
+
+def _polkit_asks_for_own_password() -> bool:
+    """polkit asks a wheel member for their own password (Arch's 50-default.rules); others, for an admin's."""
+    import grp
+
+    try:
+        return grp.getgrnam("wheel").gr_gid in os.getgroups() or os.getgid() == grp.getgrnam("wheel").gr_gid
+    except KeyError:
+        return False
+
+
+def _faillock_refusal() -> CommandResult | None:
+    if not PROMPT_GUARD_ENABLED or os.geteuid() == 0 or not _polkit_asks_for_own_password():
+        return None
+    from . import faillock
+
+    tally = faillock.own_tally()
+    if tally is None:
+        return None
+    if tally.locked:
+        until = f"until {tally.locked_until:%H:%M}" if tally.locked_until else "until an admin resets it"
+        return CommandResult(CANCELLED_RETURNCODE, "", (
+            f"Not asked: your account is locked by pam_faillock ({tally.failures} failed attempts) {until}, so a "
+            "password prompt would be refused and the lock extended. Wait for it to lift."))
+    if tally.last_try and _prompt_guard is not None and not _prompt_guard(tally):
+        return CommandResult(CANCELLED_RETURNCODE, "", (
+            "Not asked: one more failed or cancelled password prompt would lock your account (every login) "
+            f"for {tally.unlock_time // 60} min."))
+    return None
+
+
 def run_privileged(argv: list[str], input_text: str | None = None, timeout: int = 600) -> CommandResult:
     """
     Run a command as root via pkexec.
@@ -394,6 +443,9 @@ def run_privileged(argv: list[str], input_text: str | None = None, timeout: int 
     Falls back to `sudo -A` (askpass) if pkexec isn't present, and raises
     if neither is available rather than silently doing something insecure.
     """
+    refused = _faillock_refusal()
+    if refused is not None:
+        return refused
     full_argv = _resolve_privileged_prefix(argv) + argv
     return _run(full_argv, input_text=input_text, timeout=timeout)
 
@@ -496,6 +548,10 @@ def run_privileged_streaming(
     CommandResult split the way run_privileged() gives - the returned
     CommandResult.stderr is always empty; .stdout holds everything.
     """
+    refused = _faillock_refusal()
+    if refused is not None:
+        on_line(refused.stderr)
+        return CommandResult(refused.returncode, refused.stderr, refused.stderr)
     full_argv = _resolve_privileged_prefix(argv) + argv
     logger.info("RUN (streaming, privileged): %s", " ".join(full_argv))
     return _run_streaming(full_argv, on_line, input_text, timeout)

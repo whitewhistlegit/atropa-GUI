@@ -8,8 +8,8 @@ design specs, kept for the reasoning behind decisions - is in
 [`docs/HISTORY.md`](docs/HISTORY.md); it isn't kept up to date with the
 code, this file is.
 
-Size: **about 27,000 lines of Python - 47 backend modules, 34 pages plus
-the plugin page, and the root helper - and a 1,758-test pytest suite
+Size: **about 27,000 lines of Python - 48 backend modules, 34 pages plus
+the plugin page, and the root helper - and a 1,765-test pytest suite
 (about 15,400 lines).**
 
 **Contents:** 1. Architecture · 2. Module reference (2a Core, 2b Security,
@@ -98,6 +98,19 @@ window) is cancelled on its own. Either way the call returns a failed
 result with pkexec's own code for a dismissed dialog (126), so every
 caller's `.ok` path - its rollback included - runs as for a dismissed
 dialog; a prompt answered before the signal lands isn't reported cancelled.
+
+**Atropa won't prompt into a faillock lockout.** pam_faillock sits in
+system-auth, which polkit's stack includes, so every prompt counts toward
+it (a cancelled one too) - and once the account is locked, the prompt that
+could clear it is refused as well. Before each prompt, `privilege.py`
+reads the caller's own tally without root (`faillock.own_tally()`; the
+file in /run/faillock is the user's own) when polkit asks a wheel member
+for their own password: locked - no prompt, a dismissed-dialog result
+(126) saying until when; one failure from the lock - the main window asks
+first (`set_prompt_guard`). Hardening shows your tally with how to recover
+if locked, and "Other accounts" reads everyone else's as root and resets
+them (`faillock --user NAME --reset`, ask tier). Your own account gets no
+unlock button for the lock itself - it couldn't authenticate.
 
 **No page asks for a password just by opening.** Every polkit prompt counts
 toward faillock, and Cancel counts as a failure, so a page that prompted
@@ -1838,7 +1851,7 @@ Pages that need fresh data have their own Refresh/Re-scan button.
 
 ## 4. Testing
 
-**The suite**: `tests/`, 1,758 tests in 59 files - one `test_<module>.py`
+**The suite**: `tests/`, 1,765 tests in 60 files - one `test_<module>.py`
 per backend module plus the helper (`test_helper.py`,
 `test_helper_backups.py`, `test_helper_shapes.py`), `test_resources.py`,
 `test_stock_configs.py`, `test_te_lint.py` and the GTK smoke test - run with
