@@ -9,7 +9,7 @@ gi.require_version("Adw", "1")
 
 from gi.repository import Adw, Gtk  # noqa: E402
 
-from atropa.backend import audit_rules, hardening
+from atropa.backend import audit_rules, faillock, hardening
 from atropa.ui.pages import BasePage, esc
 
 STATUS_ICON = {
@@ -127,6 +127,23 @@ class HardeningPage(BasePage):
         lock_group = self.add_group("Login Lockout Policy (pam_faillock)", "Lock an account out after repeated failed logins")
         self.faillock_status_row = Adw.ActionRow(title="Checking…")
         lock_group.add(self.faillock_status_row)
+        # Your own tally reads without root. Once locked, the password prompt
+        # that would clear it is refused too - so it's shown, with how to
+        # recover, and Atropa itself won't prompt into the lock (privilege.py).
+        self.own_tally_row = Adw.ActionRow(title="Your account", subtitle="Checking…")
+        self.own_tally_row.set_subtitle_lines(4)
+        self.own_clear_btn = Gtk.Button(label="Clear", valign=Gtk.Align.CENTER, visible=False,
+                                        tooltip_text="Reset your failure count - asks for your password")
+        self.own_clear_btn.connect("clicked", lambda _b: self._on_reset_tally(faillock.current_user()))
+        self.own_tally_row.add_suffix(self.own_clear_btn)
+        lock_group.add(self.own_tally_row)
+        self.others_row = Adw.ExpanderRow(title="Other accounts",
+                                          subtitle="Reading their failure records needs your password")
+        check_others = Gtk.Button(label="Check", valign=Gtk.Align.CENTER)
+        check_others.connect("clicked", lambda _b: self._check_other_tallies())
+        self.others_row.add_suffix(check_others)
+        lock_group.add(self.others_row)
+        self._other_rows: list = []
         self.deny_row = Adw.SpinRow.new_with_range(1, 20, 1)
         self.deny_row.set_title("Failed attempts before lockout")
         self.deny_row.set_value(5)
@@ -221,6 +238,7 @@ class HardeningPage(BasePage):
         self.run_async(hardening.usbguard_status, self._on_ug_loaded)
         self.run_async(hardening.auditd_status, self._on_ad_loaded)
         self.run_async(hardening.faillock_status, self._on_faillock_loaded)
+        self.run_async(faillock.own_tally, self._on_own_tally)
         self.run_async(hardening.pwquality_status, self._on_pwquality_loaded)
         self.run_async(hardening.su_restriction_status, self._on_su_loaded)
         if self._audit_rules_checked:
@@ -355,7 +373,73 @@ class HardeningPage(BasePage):
         else:
             self.faillock_status_row.set_title("pam_faillock is active")
             self.faillock_status_row.set_subtitle(esc(hardening.faillock_summary(result)))
+        # Start the spin rows from what's in effect, not fixed numbers.
+        if str(result.get("deny", "")).isdigit():
+            self.deny_row.set_value(int(result["deny"]))
+        if str(result.get("unlock_time", "")).isdigit() and int(result["unlock_time"]) >= 30:
+            self.unlock_row.set_value(int(result["unlock_time"]))
         return False
+
+    def _on_own_tally(self, tally, error) -> bool:
+        if error or tally is None:
+            self.own_tally_row.set_subtitle("Couldn't read your failure records (faillock isn't available)")
+            self.own_clear_btn.set_visible(False)
+            return False
+        text = tally.describe()
+        if tally.locked:
+            text += (". A password prompt is refused while it lasts, so Atropa won't ask - wait for it to lift, "
+                     "or use a root shell or another admin account to run 'faillock --user "
+                     f"{tally.user} --reset'.")
+        elif tally.last_try:
+            text += ". Atropa asks before starting a password prompt until this clears."
+        self.own_tally_row.set_subtitle(esc(text))
+        self.own_clear_btn.set_visible(bool(tally.failures) and not tally.locked)
+        return False
+
+    def _check_other_tallies(self) -> None:
+        self.others_row.set_subtitle("Checking…")
+        me = faillock.current_user()
+
+        def work():
+            return [faillock.tally(user) for user in faillock.tallied_users() if user != me]
+
+        self.run_async(work, self._on_other_tallies)
+
+    def _on_other_tallies(self, tallies, error) -> bool:
+        for row in self._other_rows:
+            self.others_row.remove(row)
+        self._other_rows = []
+        if error:
+            self.others_row.set_subtitle(esc(f"Couldn't read them: {error}"))
+            return False
+        failing = [t for t in tallies if t.failures or not t.readable]
+        self.others_row.set_subtitle(f"{len(failing)} account(s) with recent failures" if failing
+                                     else "No other account has recent failures")
+        for t in failing:
+            row = Adw.ActionRow(title=esc(t.user), subtitle=esc(t.describe()))
+            if t.readable and t.failures:
+                reset = Gtk.Button(label="Unlock" if t.locked else "Reset", valign=Gtk.Align.CENTER)
+                reset.connect("clicked", lambda _b, user=t.user: self._on_reset_tally(user))
+                row.add_suffix(reset)
+            self.others_row.add_row(row)
+            self._other_rows.append(row)
+        return False
+
+    def _on_reset_tally(self, user: str) -> None:
+        own = user == faillock.current_user()
+
+        def done(result, error):
+            self.handle_command_result(result, error, success_message=f"Cleared {user}'s failed attempts")
+            self.run_async(faillock.own_tally, self._on_own_tally)
+            if not own:
+                self._check_other_tallies()
+
+        self.confirm(
+            f"Clear {user}'s failed attempts?" if not own else "Clear your failed attempts?",
+            ("Resets the failure count, unlocking the account if it's locked. Asks for your password."
+             if not own else "Resets your failure count. Asks for your password - type it carefully: "
+                             "a failed prompt counts too."),
+            "Clear", lambda: self.run_action(lambda: faillock.reset(user), done), destructive=False)
 
     def _on_pwquality_loaded(self, result, error) -> bool:
         if error:

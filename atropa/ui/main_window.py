@@ -309,6 +309,7 @@ class AtropaWindow(Adw.ApplicationWindow):
         content_toolbar.add_top_bar(self.prompt_banner)
         self._prompt_seen = 0.0
         GLib.timeout_add(500, self._watch_prompts)
+        privilege.set_prompt_guard(self._confirm_last_try)
         content_toolbar.set_content(self.stack)
         self.content_page.set_child(content_toolbar)
         self.split_view.set_content(self.content_page)
@@ -655,6 +656,46 @@ class AtropaWindow(Adw.ApplicationWindow):
             self._prompt_seen = now
         self.prompt_banner.set_revealed(bool(waiting) and now - self._prompt_seen >= 2)
         return GLib.SOURCE_CONTINUE
+
+    def _confirm_last_try(self, tally) -> bool:
+        """
+        The faillock guard's question, from a worker thread: one more failed or
+        cancelled prompt locks every login. Asked on the main thread; the worker
+        waits for the answer.
+        """
+        import threading
+
+        if threading.current_thread() is threading.main_thread():
+            return True  # can't wait for a dialog here without freezing it
+        answer = {"go": False}
+        done = threading.Event()
+        lock = f"for {tally.unlock_time // 60} min" if tally.unlock_time else "until an admin resets it"
+
+        def ask() -> bool:
+            dialog = Adw.AlertDialog(
+                heading="One more failure locks every login",
+                body=f"{tally.failures} of {tally.deny} password attempts failed in the last "
+                     f"{tally.fail_interval // 60} min. If the next prompt fails or is cancelled, your account - "
+                     f"SDDM and every other login included - is locked {lock}, and no prompt can undo that "
+                     "until it lifts. Type the password carefully.")
+            dialog.set_body_use_markup(False)
+            dialog.add_response("cancel", "Not Now")
+            dialog.add_response("go", "Ask for the Password")
+            dialog.set_response_appearance("go", Adw.ResponseAppearance.DESTRUCTIVE)
+            dialog.set_default_response("cancel")
+            dialog.set_close_response("cancel")
+
+            def on_response(_dlg, response: str) -> None:
+                answer["go"] = response == "go"
+                done.set()
+
+            dialog.connect("response", on_response)
+            dialog.present(self)
+            return GLib.SOURCE_REMOVE
+
+        GLib.idle_add(ask)
+        done.wait(300)
+        return answer["go"]
 
     def _on_cancel_prompt(self, _banner) -> None:
         privilege.cancel_prompts()

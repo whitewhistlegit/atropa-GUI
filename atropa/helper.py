@@ -911,6 +911,16 @@ def _group(args):
     raise Refused("expected one group name")
 
 
+def _faillock(args):
+    # Reading an account's failure records is harmless; clearing them undoes
+    # a lockout, so that asks every time.
+    if len(args) == 2 and args[0] == "--user":
+        return KEEP, ["--user", _value(args[1], _USER_RE, "user name")]
+    if len(args) == 3 and args[0] == "--user" and args[2] == "--reset":
+        return ASK, ["--user", _value(args[1], _USER_RE, "user name"), "--reset"]
+    raise Refused("faillock must be --user NAME [--reset]")
+
+
 COMMANDS = {
     "aa-complain": _apparmor_mode,
     "aa-disable": _apparmor_mode,
@@ -923,6 +933,7 @@ COMMANDS = {
     "ausearch": _ausearch,
     "bootctl": _bootctl,
     "cat": _cat,
+    "faillock": _faillock,
     "chpasswd": lambda args: (ASK, _shapes(args, ())),
     "firewall-cmd": _firewall_cmd,
     "firewall-offline-cmd": _firewall_offline_cmd,

@@ -288,3 +288,11 @@ def helper_store_mode(monkeypatch, tmp_path):
     path = tmp_path / "helper-store-managed.conf"
     monkeypatch.setattr(helper, "STORE_MODE_FILE", str(path))
     return path
+
+
+@pytest.fixture(autouse=True)
+def no_faillock_guard(monkeypatch):
+    """The faillock guard reads the caller's own tally before each prompt: off unless a test turns it on."""
+    from atropa.backend import privilege
+
+    monkeypatch.setattr(privilege, "PROMPT_GUARD_ENABLED", False)
