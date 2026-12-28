@@ -6,7 +6,7 @@ import pytest
 
 from atropa.backend import mirrors
 
-# The command rank_mirrors() is expected to send, without --country/--print.
+# The command rank_mirrors() is expected to send, without --country.
 REFLECTOR_PREFIX = ["reflector", "--score", "20", "--latest", "30", "--sort", "rate", "--number"]
 
 
@@ -84,7 +84,8 @@ def test_rank_mirrors_runs_reflector_and_parses_server_and_bare_urls(fake_run, f
         "https://fast.example/$repo/os/$arch",
         "https://bare.example/$repo/os/$arch",
     ]
-    assert fake_run.calls == [REFLECTOR_PREFIX + ["5", "--print"]]
+    # No --print: reflector 2023-5 rejects it (stdout is already the default without --save).
+    assert fake_run.calls == [REFLECTOR_PREFIX + ["5"]]
 
 
 def test_rank_mirrors_adds_country_before_print(fake_run, fake_which):
@@ -92,7 +93,7 @@ def test_rank_mirrors_adds_country_before_print(fake_run, fake_which):
     fake_run.set_response(["reflector"], stdout="Server = https://nl.example/$repo/os/$arch\n")
 
     assert mirrors.rank_mirrors(3, "Netherlands") == ["https://nl.example/$repo/os/$arch"]
-    assert fake_run.last_call() == REFLECTOR_PREFIX + ["3", "--country", "Netherlands", "--print"]
+    assert fake_run.last_call() == REFLECTOR_PREFIX + ["3", "--country", "Netherlands"]
 
 
 def test_rank_mirrors_empty_output_names_the_output_snippet(fake_run, fake_which):
