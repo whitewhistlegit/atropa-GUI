@@ -633,7 +633,7 @@ def _ip(value: str, network: bool = False) -> str:
 
 
 def _nmcli(args):
-    if args == ["networking", "on"] or args == ["networking", "off"]:
+    if args in (["networking", "on"], ["networking", "off"], ["radio", "wifi", "on"], ["radio", "wifi", "off"]):
         return KEEP, list(args)
     head = args[1:] if args[:1] == ["--ask"] else args
     if len(head) == 4 and head[:3] == ["device", "wifi", "connect"]:
@@ -808,7 +808,7 @@ def _smartctl(args):
 MANAGED_UNITS = frozenset(
     {
         "aide-check.timer", "aide.timer", "aidecheck.timer",
-        "apparmor.service", "auditd.service", "fail2ban.service", "firewalld.service",
+        "apparmor.service", "auditd.service", "bluetooth.service", "fail2ban.service", "firewalld.service",
         "fstrim.timer", "grub-btrfsd.service", "snapper-cleanup.timer", "sshd.service",
         "systemd-zram-setup@zram0.service",
         "ufw.service", "usbguard.service",
@@ -843,6 +843,16 @@ def _timedatectl(args):
     if args in (["set-ntp", "true"], ["set-ntp", "false"]):
         return KEEP, list(args)
     raise Refused("timedatectl must be set-timezone ZONE or set-ntp true|false")
+
+
+def _rkhunter(args):
+    # Fixed shapes only: a caller-supplied flag could point rkhunter at
+    # another config file or rewrite its baseline. --propupd records the
+    # current files as trusted - on a compromised machine it blesses the
+    # compromise - so it asks every time.
+    if args == ["--propupd", "--nocolors"]:
+        return ASK, list(args)
+    return KEEP, _shapes(args, ("--check", "--sk", "--nocolors", "--rwo"), ("--update", "--nocolors"))
 
 
 def _ufw(args):
@@ -954,6 +964,7 @@ COMMANDS = {
     # package (so a rollback stays possible) and drops uninstalled ones.
     "paccache": _keep_exact(("-r", "-k2"), ("-r", "-u", "-k0")),
     "restorecon": _restorecon,
+    "rkhunter": _rkhunter,
     "sbctl": _sbctl,
     "semanage": _semanage,
     "snapper": _snapper,

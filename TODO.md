@@ -28,6 +28,9 @@ including the design specs for what was built, is in
       parameters with the kept `atropa-previous-*.conf` entry, and "Add
       boot entry" for a new kernel (unit-tested only).
 - [ ] Lid and power-button settings on a laptop (the VM has no lid).
+- [ ] Lockdown on a desktop with NetworkManager and Bluetooth: turn it on
+      and off, and once across a reboot (NetworkManager keeps networking
+      off; Bluetooth comes back if its unit is enabled).
 - [ ] As a confined staff user (VM), leave a password prompt unanswered:
       the Cancel banner appears after 2 s, Cancel gives a dismissed-dialog
       result (126), and with no polkit agent the 2-minute timeout fires.
@@ -102,5 +105,8 @@ Tests and packaging:
       `makepkg -si` in a fresh Arch VM
 - [x] Update check and build for Atropa itself (installing stays a
       `sudo pacman -U`)
+- [x] Lockdown & Scans: reversible radio lockdown, on-demand rkhunter
+      (three fixed helper shapes; the baseline asks every time), AIDE and
+      arch-audit
 - [x] Works without SELinux: checked on an Arch VM with no SELinux at all,
       as an ordinary user (every page, full suite under Xvfb)
