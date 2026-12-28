@@ -354,7 +354,7 @@ class HardeningPage(BasePage):
             )
         else:
             self.faillock_status_row.set_title("pam_faillock is active")
-            self.faillock_status_row.set_subtitle(f"deny={result['deny']}, unlock_time={result['unlock_time']}")
+            self.faillock_status_row.set_subtitle(esc(hardening.faillock_summary(result)))
         return False
 
     def _on_pwquality_loaded(self, result, error) -> bool:
@@ -376,10 +376,7 @@ class HardeningPage(BasePage):
             self.pwquality_wire_btn.set_visible(True)
             self._pwquality_wired = True
             self.pwquality_status_row.set_title("pam_pwquality is active")
-            self.pwquality_status_row.set_subtitle(
-                f"minlen={result['minlen']}, dcredit={result['dcredit']}, ucredit={result['ucredit']}, "
-                f"lcredit={result['lcredit']}, ocredit={result['ocredit']}, retry={result['retry']}"
-            )
+            self.pwquality_status_row.set_subtitle(esc(hardening.pwquality_summary(result)))
         return False
 
     # -- actions -----------------------------------------------------------

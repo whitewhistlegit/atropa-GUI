@@ -416,8 +416,7 @@ def _sysctl_line() -> str:
 def _faillock_line() -> str:
     if not hardening.faillock_wired_into_pam():
         return "Not wired into PAM (manual step required)"
-    fl = hardening.faillock_status()
-    return f"Wired in - deny={fl.get('deny', '?')}, unlock_time={fl.get('unlock_time', '?')}"
+    return f"Wired in - {hardening.faillock_summary(hardening.faillock_status())}"
 
 
 def _selinux_line() -> str:

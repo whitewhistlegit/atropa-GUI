@@ -146,14 +146,20 @@ def test_security_option_patterns_match_exactly_one_stock_line(name, key):
     assert len(re.findall(pattern, stock(name), re.MULTILINE)) == 1
 
 
-def test_stock_faillock_and_pwquality_report_nothing_set(tmp_path, monkeypatch):
+def test_stock_faillock_and_pwquality_report_their_defaults(tmp_path, monkeypatch):
+    """Arch's stock files set nothing: what's in effect is the modules' defaults, not unknown."""
     for name, attr in (("faillock.conf", "FAILLOCK_CONF"), ("pwquality.conf", "PWQUALITY_CONF")):
         path = tmp_path / name
         path.write_text(stock(name))
         monkeypatch.setattr(hardening, attr, path)
     monkeypatch.setattr(hardening, "_pam_stack_references", lambda *a, **k: True)
-    assert hardening.faillock_status()["deny"] == "unknown"
-    assert hardening.pwquality_status()["minlen"] == "unknown"
+    faillock, pwquality = hardening.faillock_status(), hardening.pwquality_status()
+    assert (faillock["deny"], faillock["unlock_time"], faillock["fail_interval"]) == ("3", "600", "900")
+    assert faillock["defaulted"] == ["deny", "fail_interval", "unlock_time"]
+    assert (pwquality["minlen"], pwquality["retry"], pwquality["dcredit"]) == ("8", "1", "0")
+    assert len(pwquality["defaulted"]) == len(hardening.PWQUALITY_DEFAULTS)
+    assert hardening.pwquality_summary(pwquality) == (
+        "At least 8 characters, no character class required, 1 try (pam_pwquality's defaults - pwquality.conf sets none)")
 
 
 # --------------------------------------------------------------------- PAM su --

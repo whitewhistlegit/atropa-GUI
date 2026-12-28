@@ -485,12 +485,12 @@ def test_pwquality_status_parses_all_settings(monkeypatch, tmp_path, fake_run):
     assert status["retry"] == "3"
 
 
-def test_pwquality_status_defaults_unknown_when_conf_missing(monkeypatch, tmp_path):
+def test_pwquality_status_is_the_modules_defaults_when_conf_missing(monkeypatch, tmp_path):
     monkeypatch.setattr(hardening, "PWQUALITY_CONF", tmp_path / "nonexistent")
     monkeypatch.setattr(hardening, "PAM_SYSTEM_LOGIN", tmp_path / "also-nonexistent")
     monkeypatch.setattr(hardening, "PAM_PASSWD", tmp_path / "nonexistent-passwd")
     status = hardening.pwquality_status()
-    assert status["minlen"] == "unknown"
+    assert status["minlen"] == "8" and len(status["defaulted"]) == len(hardening.PWQUALITY_DEFAULTS)
 
 
 def test_set_password_complexity_policy_updates_all_six_settings(fake_run, fake_which, privilege_paths, monkeypatch, tmp_path):
@@ -688,3 +688,36 @@ def test_run_audit_selinux_permissive_warns_with_real_lowercase_mode(monkeypatch
     by_name = {c.name: c for c in checks}
     assert by_name["SELinux"].status == "warn"
     assert "not blocked" in by_name["SELinux"].detail
+
+
+def test_faillock_status_falls_back_to_pam_faillocks_defaults(monkeypatch, tmp_path, fake_run):
+    """Stock Arch ships faillock.conf with every line commented: that's the defaults, not "unknown"."""
+    conf_file = tmp_path / "faillock.conf"
+    conf_file.write_text("# deny = 3\n# unlock_time = 600\n#fail_interval = 900\n")
+    monkeypatch.setattr(hardening, "FAILLOCK_CONF", conf_file)
+    fake_run.set_response(["cat", str(conf_file)], stdout=conf_file.read_text())
+    status = hardening.faillock_status()
+    assert (status["deny"], status["unlock_time"], status["fail_interval"]) == ("3", "600", "900")
+    assert hardening.faillock_summary(status) == (
+        "3 failures within 15 min lock the account for 10 min (pam_faillock's defaults - faillock.conf sets none)")
+
+
+def test_faillock_summary_marks_only_the_defaulted_options(monkeypatch, tmp_path, fake_run):
+    conf_file = tmp_path / "faillock.conf"
+    conf_file.write_text("deny = 5\nunlock_time = 0  # admin unlock only\n")
+    monkeypatch.setattr(hardening, "FAILLOCK_CONF", conf_file)
+    fake_run.set_response(["cat", str(conf_file)], stdout=conf_file.read_text())
+    status = hardening.faillock_status()
+    assert hardening.faillock_summary(status) == (
+        "5 failures within 15 min lock the account until an admin unlocks it (fail_interval at pam_faillock's default)")
+
+
+def test_pwquality_summary_after_the_cis_policy(monkeypatch, tmp_path, fake_run):
+    conf = tmp_path / "pwquality.conf"
+    conf.write_text("minlen = 14\ndcredit = -1\nucredit = -1\nlcredit = -1\nocredit = -1\nretry = 3\n")
+    monkeypatch.setattr(hardening, "PWQUALITY_CONF", conf)
+    fake_run.set_response(["cat", str(conf)], stdout=conf.read_text())
+    status = hardening.pwquality_status()
+    assert status["defaulted"] == []
+    assert hardening.pwquality_summary(status) == ("At least 14 characters, must include a digit, an uppercase "
+                                                   "letter, a lowercase letter, another character, 3 tries")
