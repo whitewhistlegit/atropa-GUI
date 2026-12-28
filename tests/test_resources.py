@@ -89,3 +89,17 @@ def test_stylesheet_exists_and_is_shipped_as_package_data():
     patterns = pyproject["tool"]["setuptools"]["package-data"]["atropa"]
     packaged = {path for pattern in patterns for path in (ROOT / "atropa").glob(pattern)}
     assert stylesheet in packaged
+
+
+def test_only_the_gtk_test_files_import_gtk():
+    # CI's backend job has no PyGObject: a test that imports a page (which
+    # imports gi) fails there while passing on any desktop. The two GTK
+    # files skip themselves when gi is missing; nothing else may need it.
+    gtk_files = {"test_ui_smoke.py", "test_ui_async.py"}
+    here = Path(__file__).parent
+    offenders = [
+        path.name for path in sorted(here.glob("test_*.py"))
+        if path.name not in gtk_files
+        and re.search(r"^\s*(?:from|import) (?:gi\b|atropa\.ui\b)", path.read_text(), re.MULTILINE)
+    ]
+    assert offenders == []

@@ -214,10 +214,8 @@ def test_no_cron_at_all(fake_run, monkeypatch, tmp_path):
 
 
 def test_relative_times():
-    from atropa.ui.pages.scheduled_tasks import relative
-
     now = datetime(2026, 12, 28, 12, 0)
-    assert relative(now + timedelta(hours=5, minutes=10), now) == "in 5 h 10 min"
-    assert relative(now - timedelta(minutes=12), now) == "12 min ago"
-    assert relative(now + timedelta(days=3, hours=1), now) == "in 3 days"
-    assert relative(None, now) == ""
+    assert timers.relative(now + timedelta(hours=5, minutes=10), now) == "in 5 h 10 min"
+    assert timers.relative(now - timedelta(minutes=12), now) == "12 min ago"
+    assert timers.relative(now + timedelta(days=3, hours=1), now) == "in 3 days"
+    assert timers.relative(None, now) == ""
