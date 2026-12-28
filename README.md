@@ -39,6 +39,7 @@ Each sidebar entry is a module:
 | **Network** | NetworkManager devices, Wi-Fi, static IP/DHCP (systemd-networkd is detected but read-only) |
 | **Users & Groups** | Create/modify/delete users and groups, lock/unlock and set passwords |
 | **Services** | systemd units: start/stop/restart/enable/disable, journal tail |
+| **Scheduled Tasks** | systemd timers (the machine's and your own) and cron jobs: schedule in words, last and next run, whether the last run worked (from the journal), run now, switch a timer on or off, journal; warns when cron jobs exist but no cron daemon runs |
 | **Bootloader** | GRUB / systemd-boot detection, entries, timeout, kernel parameters (AppArmor/SELinux LSM lists, hardening options) with a boot entry kept on the old parameters |
 | **Kernels** | Installed kernels, a fallback kernel, headers for DKMS, boot entries, leftover module folders |
 | **Security Quick Setup** | One-click recommended baseline (firewall, fail2ban, sysctl, faillock, AppArmor, auditd, USBGuard, SELinux permissive), as a checklist or a guided wizard. On a desktop with no SSH server it opens no ports, skips fail2ban, and shows a desktop baseline instead. Can also add the unsigned SELinux package repository, locked behind the administrator password |
@@ -202,7 +203,7 @@ ruff check .
 python3 -m pytest -q
 ```
 
-The suite is 1,773 tests across every backend module, the privileged
+The suite is 1,799 tests across every backend module, the privileged
 helper, Arch's stock config files and real SELinux drafts. It fakes the one
 subprocess boundary (`privilege._subprocess_run`) rather than mocking each
 module, so the code under test is the same code that runs on the machine.

@@ -64,6 +64,7 @@ from atropa.ui.pages.refpolicy_build import RefpolicyBuildPage  # noqa: E402
 from atropa.ui.pages.rollback import RollbackPage  # noqa: E402
 from atropa.ui.pages.selinux_load import SelinuxLoadPage  # noqa: E402
 from atropa.ui.pages.selinux_review import SelinuxReviewPage  # noqa: E402
+from atropa.ui.pages.scheduled_tasks import ScheduledTasksPage  # noqa: E402
 from atropa.ui.pages.services import ServicesPage  # noqa: E402
 from atropa.ui.pages.system_config import SystemConfigPage  # noqa: E402
 from atropa.ui.pages.users import UsersPage  # noqa: E402
@@ -148,6 +149,10 @@ MODULES = [
     Module(
         "services", "Services", "applications-system-symbolic", ServicesPage,
         "Start, stop, and enable systemd units", "system",
+    ),
+    Module(
+        "scheduled_tasks", "Scheduled Tasks", "alarm-symbolic", ScheduledTasksPage,
+        "Timers and cron jobs: when they run, and whether it worked", "system",
     ),
     Module(
         "users", "Users & Groups", "system-users-symbolic", UsersPage,

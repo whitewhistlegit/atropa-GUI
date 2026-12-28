@@ -64,7 +64,8 @@ The sidebar (`MODULES` in `main_window.py`), by section:
 
 - **Software**: Package Management, Flatpak, Mirrors, Config Changes,
   Package History, Snapshots
-- **System**: System, Network, Services, Users & Groups, Power
+- **System**: System, Network, Services, Scheduled Tasks, Users & Groups,
+  Power
 - **Boot & Hardware**: Bootloader, Kernels, Boot Report, Disk Health, Firmware
 - **Security**: Security Quick Setup, Security Profiles, Security,
   Hardening, Encryption & Secure Boot, Compliance Report, Inventory &
@@ -457,6 +458,29 @@ a dialog. `journal_tail()` reads as the current user and keeps journalctl's
 stderr, so its hint about who may read system messages is shown instead of
 a bare "No entries". The page renders at most
 `MAX_ROWS = 150` services and says when the list is cut short.
+
+### Scheduled Tasks (`timers.py` / `pages/scheduled_tasks.py`)
+Reads without root. `list_timers(user=False)` takes `systemctl [--user]
+list-timers --all --output=json` (systemd 251+) for the next and last run,
+one `systemctl show --timestamp=unix` call for every timer and its service
+(schedule, `Persistent`, `UnitFileState`, descriptions), and one
+`journalctl -o json -u ...` call, from the oldest last run on, for how each
+service's latest run went. The journal is the source because systemd
+forgets a finished oneshot's `Result` once it unloads the unit.
+`parse_runs()` follows systemd's catalog messages: "Starting" opens a run
+("Started" for a `Type=simple` service that logs no "Starting"), and the
+exit status, "Failed with result" and "Deactivated successfully" records
+settle it. An account that can't read the system journal gets a note
+instead of missing results. `describe_calendar()` puts common `OnCalendar`
+shapes in words ("every Monday at 00:00") and leaves the rest as written.
+Failed runs sort first, under a count. Each row has the journal, Run Now
+(`systemctl start SERVICE`, through the helper for system timers) and, for
+non-static timers, a switch (`enable|disable TIMER --now`; switching off
+asks first). Your own timers use `systemctl --user` and never need root.
+`cron_state()` lists `/etc/crontab`, `/etc/cron.d/*`, the
+`/etc/cron.{hourly,daily,weekly,monthly}` scripts and your `crontab -l`, and
+which cron daemon is loaded and running: jobs with no daemon running are
+called out, since they never run.
 
 ### Bootloader (`bootloader.py` / `pages/bootloader.py`)
 Auto-detects GRUB vs systemd-boot (`detect()`). The loader that started this
