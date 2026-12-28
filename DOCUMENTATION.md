@@ -69,7 +69,7 @@ The sidebar (`MODULES` in `main_window.py`), by section:
 - **Boot & Hardware**: Bootloader, Kernels, Boot Report, Disk Health, Firmware
 - **Security**: Security Quick Setup, Security Profiles, Security,
   Hardening, Encryption & Secure Boot, Compliance Report, Inventory &
-  Hygiene, File Integrity
+  Hygiene, File Integrity, Lockdown & Scans
 - **Access Control**: AppArmor, SELinux, SELinux: Modules, SELinux:
   Denials, SELinux: Build Policy, SELinux: Dev
 - **Atropa**: Dependencies, Add-ons, Activity & Backups
@@ -888,6 +888,47 @@ the page and in every export that 100% means "nothing Atropa checked is
 exposing this machine", not a certification. Loopback-only listeners are
 excluded: a local helper isn't network exposure, and counting it made every
 ordinary desktop read "moderate".
+
+### Lockdown & Scans (`lockdown.py`, `rootkit.py` / `pages/lockdown.py`)
+
+- **Lockdown** is a reversible radio-silence mode, not a hardening preset:
+  NetworkManager networking off, the Wi-Fi radio off, and Bluetooth
+  stopped. `current_snapshot()` records what was on, `enable()` saves that
+  snapshot *before* changing anything, and `disable()` restores exactly it
+  (a radio that was already off stays off). A failed or cancelled step
+  rolls back the steps already taken and drops the snapshot; enabling while
+  a snapshot exists is refused, so the saved state is never overwritten
+  with an all-off one. Running over SSH is refused (`SSH_CONNECTION` /
+  `SSH_TTY`) because the switch would cut the session. The state file is
+  ordinary user data (`~/.local/share/atropa/lockdown.json`), not a security
+  boundary: it only decides which radios Exit turns back on. While on, the
+  page shows the live state, because NetworkManager keeps networking and
+  the radio off across a reboot but an enabled Bluetooth unit starts again.
+  There is deliberately **no session lock**: `loginctl lock-sessions` only
+  shows the lock screen, and with a Bluetooth keyboard it could make the
+  restore button unreachable. Firewall and sshd configuration are untouched.
+  The helper allows `nmcli networking on|off` and `nmcli radio wifi on|off`,
+  and `bluetooth.service` is one of its managed units, so lockdown and its
+  restore ask for the password once, not per step.
+- **Rootkit scan** wraps rkhunter (Arch `extra`). The helper accepts it in
+  three fixed shapes only: `--check --sk --nocolors --rwo`, `--update
+  --nocolors`, and `--propupd --nocolors` (`rootkit.SCAN`, `UPDATE`,
+  `BASELINE`). Any other flag is refused, so a cached authorization can't
+  point it at another config. `--propupd` is on the ask tier: recording the
+  current files as trusted blesses a compromise on a compromised machine.
+  `parse_warnings()` reads both `[ Warning ]` and `Warning:` output shapes,
+  deduplicates, and never invents a verdict; `save/load_scan_record()` keeps
+  the last result. Nothing is removed or "fixed" automatically, and the page
+  says "N warnings - review the log", never "clean". Exit status 1 is
+  "warnings found" (`success_codes={0, 1}`). GNU grep's egrep-deprecation
+  and stray-backslash lines from rkhunter's internals are filtered out of
+  the live log (`_NOISE_PREFIXES`). Arch installs `/usr/bin/rkhunter` 0700,
+  so detection checks the file exists rather than `shutil.which()`.
+- **Scans** on the same page reuse the existing backends:
+  `aide.run_check()` + `build_check_record()` (the same saved record the
+  File Integrity page shows) and `hardening.vulnerability_scan()`
+  (arch-audit, also on the Hardening page). Opening the page reads status
+  only, without root.
 
 ### Service Inventory & Account Hygiene (`inventory.py` + `account_hygiene.py` / `pages/inventory_hygiene.py`)
 CIS DIL Phase 2 - see its write-up in `docs/HISTORY.md` for the full
@@ -1765,7 +1806,7 @@ self.handle_command_result(result, error, success_message="Done", refresh=True)
 self.run_action(work_fn, on_done) -> bool           # run_async for a state change: one at a time per page
 self.apply_switch(switch, requested, work_fn, confirm=None, on_done=None) -> bool
                                                     # body of a Gtk.Switch "state-set" handler
-self.run_streaming_operation(title, work_fn, on_done=None)
+self.run_streaming_operation(title, work_fn, on_done=None, success_codes=None)
                                                     # modal live-log dialog; work_fn(on_line)
 self.confirm(heading, body, danger_label, on_confirm, on_cancel=None, destructive=True)
                                                     # markup disabled; destructive=False for a plain confirm
@@ -1845,6 +1886,12 @@ used to be unclosable until its command finished or timed out (30 minutes
 for an upgrade). Hiding it leaves the command running, and the usual
 notification reports how it ended. A page won't start a second streaming
 operation while one is running.
+
+**A non-zero exit isn't always a failure.** `success_codes=` tells the
+dialog which exit statuses mean "ran and reported findings": rkhunter exits
+1 when it has warnings, and AIDE's check exits 1-7 (a bitmask of new,
+removed and changed files). Those finish with "Finished (exit code N) /
+review the log" instead of "Finished with errors".
 
 **A row has to live in a list box.** An `Adw.ActionRow` placed directly in
 a `Gtk.Box` makes GTK assert when it gets focus; wrap it in a

@@ -38,9 +38,9 @@ def _tier(argv: list[str]) -> str:
         (lambda: services.stop("cups.socket"), helper.KEEP),
         (lambda: services.disable("bluetooth.service", now=False), helper.KEEP),
         # ... but switching on a unit Atropa doesn't manage asks every time
-        (lambda: services.start("bluetooth.service"), helper.ASK),
+        (lambda: services.start("avahi-daemon.service"), helper.ASK),
         (lambda: services.restart("cups.service"), helper.ASK),
-        (lambda: services.enable("bluetooth.service", now=True), helper.ASK),
+        (lambda: services.enable("avahi-daemon.service", now=True), helper.ASK),
         (lambda: pacman.remove(["foo", "lib32-bar"], purge_config=True), helper.KEEP),
         (lambda: pacman.remove(["python-gobject"]), helper.KEEP),
         (lambda: network.connect_wifi("Café net"), helper.KEEP),
