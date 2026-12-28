@@ -64,6 +64,9 @@ class FstrimStatus:
     active: bool
 
 
+_VIRTUAL_DISKS = ("zram", "ram", "loop", "nbd")
+
+
 def list_disks() -> list[str]:
     """Whole disks (not partitions) as /dev nodes, from lsblk's disk rows."""
     result = run_unprivileged(["lsblk", "-dn", "-o", "NAME,TYPE"], timeout=20)
@@ -75,6 +78,8 @@ def list_disks() -> list[str]:
         fields = line.split()
         if len(fields) < 2 or fields[1] != "disk":
             continue
+        if fields[0].startswith(_VIRTUAL_DISKS):
+            continue  # zram swap and RAM disks are "disk" rows to lsblk but have no SMART: reading them as root only fails
         disks.append(f"/dev/{fields[0]}")
     return disks
 
