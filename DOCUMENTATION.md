@@ -72,7 +72,7 @@ The sidebar (`MODULES` in `main_window.py`), by section:
   Hygiene, File Integrity, Lockdown & Scans
 - **Access Control**: AppArmor, SELinux, SELinux: Modules, SELinux:
   Denials, SELinux: Build Policy, SELinux: Dev
-- **Atropa**: Dependencies, Add-ons, Activity & Backups
+- **Atropa**: Dependencies, Add-ons, Activity & Backups, System Report
 - **Extensions**: one entry per enabled plugin
 
 A group header folds its group. Folded groups are kept in
@@ -888,6 +888,35 @@ the page and in every export that 100% means "nothing Atropa checked is
 exposing this machine", not a certification. Loopback-only listeners are
 excluded: a local helper isn't network exposure, and counting it made every
 ordinary desktop read "moderate".
+
+### System Report (`sysreport.py` / `pages/system_report.py`)
+A Markdown report to paste when asking someone for help. `SECTIONS` holds
+ten sections (System, Desktop and graphics, Hardware, Storage and boot
+setup, Packages, Services, This boot's errors, Network, Security, Atropa),
+each a function returning lines; `TOPICS` maps a problem area to the
+sections that help with it, and the page's switches start from that. A
+section that raises becomes one "(couldn't read this section: ...)" line.
+
+- **Never root.** Every command goes through `run_unprivileged`, and
+  reused backends are ones that read without root (firewall status,
+  SELinux status, Secure Boot and encryption, faillock and pwquality in
+  effect, timers). A test builds every section with `run_privileged*`
+  patched to fail. What only root can read is left out, and the report
+  says so (e.g. denials in auditd's log).
+- **Redaction** (`Redactor`, on by default) replaces known values (host
+  name, `/etc/machine-id`, user names, home paths and each word of the
+  real name, from accounts with UID >= 1000; disk serials from `lsblk`;
+  Wi-Fi and VPN connection names) and patterns (MACs, UUIDs, and IPv4/IPv6
+  addresses that `ipaddress` accepts, so times and versions stay) with
+  stable placeholders: the same value always becomes the same `<user1>`.
+  Names match as whole words, and a top-level directory's name at the
+  start of a path stays (a user called `dev` doesn't touch `/dev/sda`).
+- **What the sections leave out on purpose:** network addresses (only
+  which families an interface has), fstab sources (only "by UUID"), command
+  output of failed actions (command and exit status only, privileged
+  commands only).
+- The page shows the whole report in an editable preview; Copy and Save
+  take the text as it is there. Nothing is sent anywhere.
 
 ### Lockdown & Scans (`lockdown.py`, `rootkit.py` / `pages/lockdown.py`)
 

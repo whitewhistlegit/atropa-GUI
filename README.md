@@ -69,6 +69,7 @@ Each sidebar entry is a module:
 | **Dependencies** | Which external tools each module needs, with install buttons for the ones `pacman` can install |
 | **Add-ons** | Enable/disable declarative TOML plugins (see below) |
 | **Activity & Backups** | Log of every privileged command, automatic config-file backups with restore, migration from old ArchYaST data |
+| **System Report** | A Markdown report to paste when asking for help: pick the problem area (boot, graphics, sound, network, packages, disks, SELinux/AppArmor, Atropa) and the sections that help with it. Personal details become placeholders, nothing is read as root, and you check and edit the text before saving or copying it |
 
 Every config file Atropa edits is backed up first, by the root helper, to
 `/var/lib/atropa/backups/` (root-owned, so nothing running as you can
@@ -204,7 +205,7 @@ ruff check .
 python3 -m pytest -q
 ```
 
-The suite is 1,847 tests across every backend module, the privileged
+The suite is 1,869 tests across every backend module, the privileged
 helper, Arch's stock config files and real SELinux drafts. It fakes the one
 subprocess boundary (`privilege._subprocess_run`) rather than mocking each
 module, so the code under test is the same code that runs on the machine.
