@@ -920,7 +920,12 @@ ordinary desktop read "moderate".
   deduplicates, and never invents a verdict; `save/load_scan_record()` keeps
   the last result. Nothing is removed or "fixed" automatically, and the page
   says "N warnings - review the log", never "clean". Exit status 1 is
-  "warnings found" (`success_codes={0, 1}`). GNU grep's egrep-deprecation
+  "warnings found" (`success_codes={0, 1}`). Results fail closed: a scan
+  that ended any other way (a cancelled or refused prompt is 126) is
+  reported as not completed and the last record is kept; "no warnings
+  reported" needs exit 0, while 1 with no recognised warning line says to
+  review the log; and a saved record whose exit status is missing or isn't
+  0/1 isn't loaded. The AIDE check on this page does the same for 0-7. GNU grep's egrep-deprecation
   and stray-backslash lines from rkhunter's internals are filtered out of
   the live log (`_NOISE_PREFIXES`). Arch installs `/usr/bin/rkhunter` 0700,
   so detection checks the file exists rather than `shutil.which()`.
