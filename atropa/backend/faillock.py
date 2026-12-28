@@ -30,25 +30,47 @@ TALLY_DIR = Path("/run/faillock")
 
 @dataclass
 class Tally:
+    """
+    An account's failure records, judged the way pam_faillock judges them:
+    the failures within fail_interval of the *latest* one count, and a lock
+    lasts unlock_time from that latest failure (0: until an admin resets it).
+    """
     user: str
-    failures: int  # valid failures inside fail_interval
+    times: list  # every valid failure record
     deny: int
     fail_interval: int  # seconds
     unlock_time: int  # seconds; 0 = until an admin resets it
-    last: datetime | None = None  # most recent valid failure
     readable: bool = True
 
     @property
+    def last(self) -> datetime | None:
+        return max(self.times) if self.times else None
+
+    @property
+    def counted(self) -> int:
+        """Failures pam_faillock counts toward the lock: within fail_interval of the latest one."""
+        last = self.last
+        return sum(1 for t in self.times if last - t <= timedelta(seconds=self.fail_interval)) if last else 0
+
+    @property
     def locked(self) -> bool:
-        if self.failures < self.deny or self.last is None:
+        if self.counted < self.deny:
             return False
         return self.unlock_time == 0 or datetime.now() < self.last + timedelta(seconds=self.unlock_time)
 
     @property
     def locked_until(self) -> datetime | None:
-        if not self.locked or self.unlock_time == 0 or self.last is None:
+        if not self.locked or self.unlock_time == 0:
             return None
         return self.last + timedelta(seconds=self.unlock_time)
+
+    @property
+    def failures(self) -> int:
+        """While locked, the failures that locked it; otherwise those a new failure now would count with."""
+        if self.locked:
+            return self.counted
+        now = datetime.now()
+        return sum(1 for t in self.times if now - t <= timedelta(seconds=self.fail_interval))
 
     @property
     def last_try(self) -> bool:
@@ -60,8 +82,8 @@ class Tally:
             return "Couldn't read its failure records"
         if self.locked:
             if self.locked_until is None:
-                return f"Locked after {self.failures} failures - until an admin resets it"
-            return f"Locked after {self.failures} failures, until {self.locked_until:%H:%M}"
+                return f"Locked after {self.counted} failures - until an admin resets it"
+            return f"Locked after {self.counted} failures, until {self.locked_until:%H:%M}"
         if not self.failures:
             return "No recent failed attempts"
         window = f"{self.fail_interval // 60} min" if self.fail_interval % 60 == 0 else f"{self.fail_interval} s"
@@ -81,26 +103,23 @@ def _settings() -> tuple[int, int, int]:
     return number("deny"), number("fail_interval"), number("unlock_time")
 
 
-def parse(user: str, output: str, deny: int, fail_interval: int, unlock_time: int,
-          now: datetime | None = None) -> Tally:
+def parse(user: str, output: str, deny: int, fail_interval: int, unlock_time: int) -> Tally:
     """
     A Tally from `faillock --user USER` output: a "user:" line, a "When Type
     Source Valid" header, then one record per line - "2026-12-28 01:25:13
-    TTY /dev/tty2 V". Only valid (V) records inside fail_interval count.
+    TTY /dev/tty2 V". Every valid (V) record is kept: whether it still
+    counts depends on the latest one, not on now (see Tally).
     """
-    now = now or datetime.now()
     times = []
     for line in output.splitlines():
         fields = line.split()
         if len(fields) < 3 or fields[-1] != "V":
             continue
         try:
-            when = datetime.strptime(f"{fields[0]} {fields[1]}", "%Y-%m-%d %H:%M:%S")
+            times.append(datetime.strptime(f"{fields[0]} {fields[1]}", "%Y-%m-%d %H:%M:%S"))
         except ValueError:
             continue
-        if now - when <= timedelta(seconds=fail_interval):
-            times.append(when)
-    return Tally(user, len(times), deny, fail_interval, unlock_time, max(times) if times else None)
+    return Tally(user, times, deny, fail_interval, unlock_time)
 
 
 def current_user() -> str:
@@ -132,7 +151,7 @@ def tally(user: str) -> Tally:
     deny, interval, unlock = _settings()
     result = run_privileged(["faillock", "--user", user])
     if not result.ok:
-        return Tally(user, 0, deny, interval, unlock, readable=False)
+        return Tally(user, [], deny, interval, unlock, readable=False)
     return parse(user, result.stdout, deny, interval, unlock)
 
 

@@ -414,9 +414,33 @@ def _polkit_asks_for_own_password() -> bool:
         return False
 
 
-def _faillock_refusal() -> CommandResult | None:
+def _will_prompt(argv: list[str]) -> bool:
+    """
+    Whether running `argv` will show a password prompt. A keep-tier helper
+    call doesn't while polkit still holds its authorization (auth_admin_keep,
+    about five minutes) - the later steps of a multi-step change, its
+    rollback included. pkcheck answers without prompting (0: authorized,
+    2: would need authentication). Plain pkexec and the ask tier always ask.
+    """
+    if not helper_available() or not shutil.which("pkexec") or not shutil.which("pkcheck"):
+        return True
+    from atropa import helper as helper_policy
+
+    if helper_policy.needs_fresh_auth(argv):
+        return True
+    try:
+        check = _subprocess_run(["pkcheck", "--action-id", "org.atropa.pkexec.run", "--process", str(os.getpid())],
+                                capture_output=True, text=True, timeout=10)
+    except Exception:  # noqa: BLE001 - can't tell: assume it asks
+        return True
+    return check.returncode != 0
+
+
+def _faillock_refusal(argv: list[str]) -> CommandResult | None:
     if not PROMPT_GUARD_ENABLED or os.geteuid() == 0 or not _polkit_asks_for_own_password():
         return None
+    if not _will_prompt(argv):
+        return None  # already authorized: no prompt, nothing to count
     from . import faillock
 
     tally = faillock.own_tally()
@@ -443,7 +467,7 @@ def run_privileged(argv: list[str], input_text: str | None = None, timeout: int 
     Falls back to `sudo -A` (askpass) if pkexec isn't present, and raises
     if neither is available rather than silently doing something insecure.
     """
-    refused = _faillock_refusal()
+    refused = _faillock_refusal(argv)
     if refused is not None:
         return refused
     full_argv = _resolve_privileged_prefix(argv) + argv
@@ -548,7 +572,7 @@ def run_privileged_streaming(
     CommandResult split the way run_privileged() gives - the returned
     CommandResult.stderr is always empty; .stdout holds everything.
     """
-    refused = _faillock_refusal()
+    refused = _faillock_refusal(argv)
     if refused is not None:
         on_line(refused.stderr)
         return CommandResult(refused.returncode, refused.stderr, refused.stderr)
