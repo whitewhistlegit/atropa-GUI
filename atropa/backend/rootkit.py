@@ -78,6 +78,28 @@ class RootkitScanRecord:
     def has_warnings(self) -> bool:
         return bool(self.warnings)
 
+    @property
+    def no_warnings(self) -> bool:
+        """Only exit status 0 with no warning lines counts as "no warnings reported"."""
+        return self.returncode == 0 and not self.warnings
+
+    def describe(self) -> str:
+        if self.warnings:
+            return f"{len(self.warnings)} warning(s) - review the scan log"
+        if self.returncode == 0:
+            return "no warnings reported"
+        # rkhunter said something needs review, but no warning line was recognised.
+        return f"exit status {self.returncode} with no warning lines recognised - review {LOG_FILE}"
+
+
+# rkhunter's statuses for a scan that ran: 0 nothing found, 1 warnings. Anything
+# else (a cancelled or refused prompt, a crash) means it didn't complete.
+SCAN_COMPLETED = frozenset({0, 1})
+
+
+def scan_completed(result: CommandResult | None) -> bool:
+    return result is not None and result.returncode in SCAN_COMPLETED
+
 
 def _binary_path() -> str | None:
     """
@@ -228,10 +250,9 @@ def load_scan_record() -> RootkitScanRecord | None:
     checked_at = data.get("checked_at")
     if not isinstance(checked_at, str) or not checked_at:
         return None
-    try:
-        returncode = int(data.get("returncode", 0))
-    except (TypeError, ValueError):
-        returncode = 0
+    returncode = data.get("returncode")
+    if isinstance(returncode, bool) or not isinstance(returncode, int) or returncode not in SCAN_COMPLETED:
+        return None  # a record that can't say how the scan ended mustn't read as clean
     warnings = data.get("warnings")
     return RootkitScanRecord(
         checked_at=checked_at,

@@ -209,14 +209,8 @@ class LockdownPage(BasePage):
             record = state.get("rootkit_record")
             if record is None:
                 self.rootkit_row.set_subtitle(esc(f"rkhunter installed; {updated}; no scan recorded yet"))
-            elif record.has_warnings:
-                self.rootkit_row.set_subtitle(
-                    esc(f"Last scan {_format_when(record.checked_at)}: {len(record.warnings)} warning(s)")
-                )
             else:
-                self.rootkit_row.set_subtitle(
-                    esc(f"Last scan {_format_when(record.checked_at)}: no warnings reported")
-                )
+                self.rootkit_row.set_subtitle(esc(f"Last scan {_format_when(record.checked_at)}: {record.describe()}"))
         return False
 
     # -- lockdown actions -------------------------------------------------------
@@ -254,13 +248,14 @@ class LockdownPage(BasePage):
         )
 
     def _on_aide_done(self, result, error) -> bool:
-        if error:
-            self.notify(f"AIDE check failed: {error}", is_error=True)
-            self.aide_row.set_subtitle(esc(f"AIDE check failed: {error}"))
+        # AIDE's 1-7 are findings; anything else (a cancelled prompt, an error) means no check ran.
+        if error or result is None or result.returncode not in range(8):
+            detail = error or (f"exit status {result.returncode}" if result is not None else "no result")
+            self.notify(f"AIDE check didn't complete: {detail}", is_error=True)
+            self.aide_row.set_subtitle(esc(f"Last check didn't complete ({detail}); see the log"))
             return False
 
-        output = result.stdout if result is not None else ""
-        record = aide.build_check_record(output, result.returncode if result is not None else None)
+        record = aide.build_check_record(result.stdout, result.returncode)
         try:
             aide.save_check_record(record)
         except OSError as exc:
@@ -288,27 +283,22 @@ class LockdownPage(BasePage):
         )
 
     def _on_rootkit_done(self, result, error) -> bool:
-        if error:
-            self.notify(f"Rootkit scan failed: {error}", is_error=True)
-            self.rootkit_row.set_subtitle(esc(f"Rootkit scan failed: {error}"))
+        if error or not rootkit.scan_completed(result):
+            # Cancelled, refused or crashed: say so, and keep the last real record.
+            detail = error or (f"exit status {result.returncode}" if result is not None else "no result")
+            self.notify(f"Rootkit scan didn't complete: {detail}", is_error=True)
+            self.rootkit_row.set_subtitle(esc(f"Last scan didn't complete ({detail}); see the log"))
             return False
 
-        output = result.stdout if result is not None else ""
-        record = rootkit.build_scan_record(output, result.returncode if result is not None else 0)
+        record = rootkit.build_scan_record(result.stdout, result.returncode)
         try:
             rootkit.save_scan_record(record)
         except OSError as exc:
             self.notify(f"Scan finished, but the result couldn't be saved: {exc}", is_error=True)
 
-        when = _format_when(record.checked_at)
-        if record.has_warnings:
-            message = f"{len(record.warnings)} warning(s) found ({when}) - review the scan log"
-            self.rootkit_row.set_subtitle(esc(message))
-            self.notify(message, is_error=True)
-        else:
-            message = f"No warnings reported ({when})"
-            self.rootkit_row.set_subtitle(esc(message))
-            self.notify(message)
+        message = f"Scan {_format_when(record.checked_at)}: {record.describe()}"
+        self.rootkit_row.set_subtitle(esc(message))
+        self.notify(message, is_error=not record.no_warnings)
         return False
 
     def _on_rootkit_update(self, _btn: Gtk.Button) -> None:
