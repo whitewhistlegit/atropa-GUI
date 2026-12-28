@@ -392,18 +392,50 @@ def faillock_wired_into_pam() -> bool:
     return _pam_stack_references(PAM_SYSTEM_LOGIN, "pam_faillock.so")
 
 
+# pam_faillock's built-in values (faillock.conf(5)), used for any option
+# faillock.conf leaves unset - stock Arch ships it with every line commented,
+# which Atropa used to show as "deny=unknown, unlock_time=unknown".
+FAILLOCK_DEFAULTS = {"deny": "3", "unlock_time": "600", "fail_interval": "900"}
+
+
 def faillock_status() -> dict:
+    """
+    {"wired", "deny", "unlock_time", "fail_interval", "defaulted"}: the values
+    in effect, from faillock.conf or pam_faillock's defaults; "defaulted"
+    lists the ones faillock.conf doesn't set.
+    """
     wired = faillock_wired_into_pam()
-    deny, unlock_time = "unknown", "unknown"
+    values: dict[str, str] = {}
     if FAILLOCK_CONF.exists():
         text = run_unprivileged(["cat", str(FAILLOCK_CONF)]).stdout
         for line in text.splitlines():
-            line = line.strip()
-            if line.startswith("deny"):
-                deny = line.split("=")[-1].strip()
-            elif line.startswith("unlock_time"):
-                unlock_time = line.split("=")[-1].strip()
-    return {"wired": wired, "deny": deny, "unlock_time": unlock_time}
+            line = line.split("#", 1)[0].strip()
+            key, sep, value = line.partition("=")
+            if sep and key.strip() in FAILLOCK_DEFAULTS and value.strip():
+                values[key.strip()] = value.strip()
+    defaulted = sorted(k for k in FAILLOCK_DEFAULTS if k not in values)
+    return {"wired": wired, **FAILLOCK_DEFAULTS, **values, "defaulted": defaulted}
+
+
+def faillock_summary(status: dict) -> str:
+    """'3 failures within 15 min lock for 10 min (defaults)' - for status rows and reports."""
+    def minutes(seconds: str) -> str:
+        if not seconds.isdigit():
+            return f"{seconds} s"
+        n = int(seconds)
+        if n == 0:
+            return "until an admin unlocks it"
+        return f"{n // 60} min" if n % 60 == 0 else f"{n} s"
+
+    lock = minutes(status["unlock_time"])
+    text = f"{status['deny']} failures within {minutes(status['fail_interval'])} lock the account " + \
+        (lock if lock.startswith("until") else f"for {lock}")
+    defaulted = status.get("defaulted", [])
+    if len(defaulted) == len(FAILLOCK_DEFAULTS):
+        text += " (pam_faillock's defaults - faillock.conf sets none)"
+    elif defaulted:
+        text += f" ({', '.join(defaulted)} at pam_faillock's default)"
+    return text
 
 
 def _append_line(path: Path, line: str) -> CommandResult:
@@ -459,19 +491,39 @@ def pwquality_wired_into_pam() -> bool:
     return any(_pam_stack_references(service, "pam_pwquality.so") for service in (PAM_PASSWD, PAM_SYSTEM_LOGIN))
 
 
+# pam_pwquality's built-in values (pwquality.conf(5)) for options the file
+# leaves unset - stock Arch comments every line out, which read as "unknown".
+PWQUALITY_DEFAULTS = {"minlen": "8", "dcredit": "0", "ucredit": "0", "lcredit": "0", "ocredit": "0", "retry": "1"}
+
+
 def pwquality_status() -> dict:
+    """The values in effect, from pwquality.conf or pam_pwquality's defaults; "defaulted" lists the unset ones."""
     wired = pwquality_wired_into_pam()
-    settings = {"minlen": "unknown", "dcredit": "unknown", "ucredit": "unknown", "lcredit": "unknown", "ocredit": "unknown", "retry": "unknown"}
+    values: dict[str, str] = {}
     if PWQUALITY_CONF.exists():
         text = run_unprivileged(["cat", str(PWQUALITY_CONF)]).stdout
         for line in text.splitlines():
-            line = line.strip()
-            if line.startswith("#") or not line:
-                continue
-            for key in settings:
-                if line.startswith(key):
-                    settings[key] = line.split("=")[-1].strip()
-    return {"wired": wired, **settings}
+            key, sep, value = line.split("#", 1)[0].strip().partition("=")
+            if sep and key.strip() in PWQUALITY_DEFAULTS and value.strip():
+                values[key.strip()] = value.strip()
+    defaulted = sorted(k for k in PWQUALITY_DEFAULTS if k not in values)
+    return {"wired": wired, **PWQUALITY_DEFAULTS, **values, "defaulted": defaulted}
+
+
+def pwquality_summary(status: dict) -> str:
+    """'At least 8 characters, no character class required, 1 try (pam_pwquality's defaults ...)'."""
+    names = {"dcredit": "a digit", "ucredit": "an uppercase letter", "lcredit": "a lowercase letter",
+             "ocredit": "another character"}
+    required = [names[k] for k in names if status[k].lstrip("-").isdigit() and int(status[k]) < 0]
+    classes = ("must include " + ", ".join(required)) if required else "no character class required"
+    tries = status["retry"]
+    text = f"At least {status['minlen']} characters, {classes}, {tries} {'try' if tries == '1' else 'tries'}"
+    defaulted = status.get("defaulted", [])
+    if len(defaulted) == len(PWQUALITY_DEFAULTS):
+        text += " (pam_pwquality's defaults - pwquality.conf sets none)"
+    elif defaulted:
+        text += f" ({', '.join(defaulted)} at pam_pwquality's default)"
+    return text
 
 
 def _set_pwquality_option(key: str, value: str) -> CommandResult:

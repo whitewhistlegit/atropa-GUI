@@ -138,7 +138,7 @@ def _extra_checks(privileged: bool = True) -> list:
         checks.append(
             hardening.AuditCheck(
                 "Login lockout (faillock)", "pass",
-                f"Wired into PAM - deny={status.get('deny', '?')}, unlock_time={status.get('unlock_time', '?')}",
+                f"Wired into PAM - {hardening.faillock_summary(status)}",
             )
         )
     else:
