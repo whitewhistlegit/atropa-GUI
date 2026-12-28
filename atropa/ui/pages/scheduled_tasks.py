@@ -12,28 +12,10 @@ gi.require_version("Adw", "1")
 from gi.repository import Adw, Gtk  # noqa: E402
 
 from atropa.backend import timers
+from atropa.backend.timers import relative
 from atropa.ui.pages import BasePage, esc
 
 JOURNAL_LINES = 100
-
-
-def relative(when: datetime | None, now: datetime | None = None) -> str:
-    """"in 5 h", "12 min ago", "in 3 days"; "" when unknown."""
-    if when is None:
-        return ""
-    now = now or datetime.now()
-    seconds = int((when - now).total_seconds())
-    future, seconds = seconds >= 0, abs(seconds)
-    if seconds < 60:
-        span = "under a minute"
-    elif seconds < 3600:
-        span = f"{seconds // 60} min"
-    elif seconds < 2 * 86400:
-        hours, minutes = divmod(seconds // 60, 60)
-        span = f"{hours} h" + (f" {minutes} min" if hours < 6 and minutes else "")
-    else:
-        span = f"{seconds // 86400} days"
-    return f"in {span}" if future else f"{span} ago"
 
 
 def timer_subtitle(timer: timers.Timer, now: datetime | None = None) -> str:
