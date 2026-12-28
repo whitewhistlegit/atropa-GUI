@@ -19,6 +19,12 @@ def test_list_disks_keeps_only_whole_disks(fake_run):
     assert fake_run.calls == [["lsblk", "-dn", "-o", "NAME,TYPE"]]
 
 
+def test_list_disks_skips_zram_and_other_virtual_disks(fake_run):
+    fake_run.set_response(["lsblk", "-dn", "-o", "NAME,TYPE"],
+                          stdout="sda disk\nzram0 disk\nnvme0n1 disk\nram0 disk\nloop0 loop\nnbd0 disk\n")
+    assert disk_health.list_disks() == ["/dev/sda", "/dev/nvme0n1"]
+
+
 def test_list_disks_skips_malformed_rows(fake_run):
     fake_run.set_response(["lsblk", "-dn", "-o", "NAME,TYPE"], stdout="sda\n\ndisk\nsdb disk extra\n")
     assert disk_health.list_disks() == ["/dev/sdb"]
