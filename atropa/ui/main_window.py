@@ -68,6 +68,7 @@ from atropa.ui.pages.selinux_review import SelinuxReviewPage  # noqa: E402
 from atropa.ui.pages.scheduled_tasks import ScheduledTasksPage  # noqa: E402
 from atropa.ui.pages.services import ServicesPage  # noqa: E402
 from atropa.ui.pages.system_config import SystemConfigPage  # noqa: E402
+from atropa.ui.pages.system_report import SystemReportPage  # noqa: E402
 from atropa.ui.pages.users import UsersPage  # noqa: E402
 
 # Order here is the sidebar order. `section` picks which group the module is
@@ -254,6 +255,10 @@ MODULES = [
     Module(
         "activity", "Activity & Backups", "document-properties-symbolic", ActivityPage,
         "Every privileged command and backup", "atropa",
+    ),
+    Module(
+        "system_report", "System Report", "document-send-symbolic", SystemReportPage,
+        "A report to paste when asking for help, personal details hidden", "atropa",
     ),
 ]
 
