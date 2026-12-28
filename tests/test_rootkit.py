@@ -216,3 +216,28 @@ def test_clear_scan_record_removes_the_file(tmp_path, monkeypatch):
     monkeypatch.setattr(rootkit, "LAST_SCAN_FILE", path)
     rootkit.clear_scan_record()
     assert not path.exists()
+
+
+# ------------------------------------------------------------ fail closed --
+
+def test_only_a_clean_exit_reads_as_no_warnings():
+    assert rootkit.build_scan_record("", 0).no_warnings
+    inconclusive = rootkit.build_scan_record("Checking...\n", 1)
+    assert not inconclusive.no_warnings and "review" in inconclusive.describe()
+    assert "1 warning" in rootkit.build_scan_record("Warning: hidden file\n", 1).describe()
+
+
+@pytest.mark.parametrize("returncode, completed", [(0, True), (1, True), (126, False), (127, False), (2, False)])
+def test_a_cancelled_or_refused_scan_did_not_complete(returncode, completed):
+    assert rootkit.scan_completed(CommandResult(returncode, "", "")) is completed
+    assert rootkit.scan_completed(None) is False
+
+
+@pytest.mark.parametrize("stored", [None, "0", True, 126, "missing"])
+def test_a_record_without_a_scan_status_is_not_loaded(privilege_paths, stored):
+    payload = {"checked_at": "2026-12-28T12:00:00", "warnings": []}
+    if stored != "missing":
+        payload["returncode"] = stored
+    rootkit.LAST_SCAN_FILE.parent.mkdir(parents=True, exist_ok=True)
+    rootkit.LAST_SCAN_FILE.write_text(json.dumps(payload))
+    assert rootkit.load_scan_record() is None
