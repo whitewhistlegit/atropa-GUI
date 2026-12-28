@@ -24,9 +24,6 @@ including the design specs for what was built, is in
       the detected program categories (the VM had too few denials).
 - [ ] Check Restart, the journal dialog and USBGuard's "Turn off" on a
       machine with systemd.
-- [ ] Check bootloader detection on a real UEFI machine that boots GRUB
-      (relies on GRUB 2.12 writing "GRUB ..." to `LoaderInfo` and on
-      `bootctl --print-esp-path` answering there).
 - [ ] Try the systemd-boot paths on a machine that boots it: kernel
       parameters with the kept `atropa-previous-*.conf` entry, and "Add
       boot entry" for a new kernel (unit-tested only).
@@ -68,6 +65,8 @@ Single-user desktop features:
       entries, leftover module folders
 - [x] Kernel parameters with a kept boot entry (GRUB `custom.cfg`,
       systemd-boot `atropa-previous-*.conf`)
+- [x] Bootloader detection on a real UEFI machine that boots GRUB (GRUB 2.16
+      writes "GRUB 2.16" to `LoaderInfo`; the Bootloader page says "Using grub")
 - [x] Desktop profile in Security Quick Setup; exposure-framed audit score
 
 Security:
