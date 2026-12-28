@@ -127,7 +127,7 @@ def test_failed_actions_are_privileged_commands_only():
         "2026-12-28 14:30:00,000 INFO RUN: pkexec /usr/lib/atropa/atropa-helper-ask setenforce 0\n"
         "2026-12-28 14:30:01,000 INFO RUN: pkexec /usr/lib/atropa/atropa-helper systemctl restart sshd\n"
     )
-    assert sysreport.failed_actions(log) == ["2026-12-28 14:22:00  exit 127: rkhunter --check --sk --nocolors --rwo"]
+    assert sysreport.failed_actions(log) == ["2026-12-28 14:22:00  exit 127: rkhunter --check ..."]
 
 
 # -- the whole report -----------------------------------------------------------
@@ -172,3 +172,60 @@ def test_every_topic_names_real_sections():
 
 def test_default_filename():
     assert sysreport.default_filename(datetime(2026, 12, 28, 9, 5)) == "atropa-report-20261228-0905.md"
+
+
+# -- review fixes ---------------------------------------------------------------
+
+def test_mount_option_values_that_could_be_secrets_are_hidden():
+    lines = sysreport.fstab_lines(
+        "//nas/share /mnt/nas cifs username=alice,password=hunter2,credentials=/root/.smb,uid=1000,vers=3.0 0 0\n"
+        "nas:/export /mnt/nfs nfs rw,sec=sys 0 0\n"
+        "/srv/secret-name.img /mnt/img ext4 loop 0 0\n")
+    assert lines[0] == "/mnt/nas  cifs  username=<hidden>,password=<hidden>,credentials=<hidden>,uid=1000,vers=3.0  (by network)"
+    assert lines[1] == "/mnt/nfs  nfs  rw,sec=sys  (by network)"
+    assert "secret-name" not in lines[2] and "(by other)" in lines[2]
+    assert "hunter2" not in sysreport.build.__doc__ + "".join(lines)
+
+
+def test_failed_actions_keep_only_the_command_shape():
+    log = ("2026-12-28 14:30:00,000 INFO RUN: pkexec /usr/lib/atropa/atropa-helper nmcli device wifi connect Cafe Wifi\n"
+           "2026-12-28 14:30:01,000 WARNING FAILED (10): no network\n"
+           "2026-12-28 14:31:00,000 INFO RUN: pkexec /usr/lib/atropa/atropa-helper-ask usermod -aG wheel alice\n"
+           "2026-12-28 14:31:01,000 WARNING FAILED (6): no such user\n"
+           "2026-12-28 14:32:00,000 INFO RUN: pkexec /usr/lib/atropa/atropa-helper semodule -l\n"
+           "2026-12-28 14:32:01,000 WARNING FAILED (127): Not authorized\n")
+    assert sysreport.failed_actions(log) == [
+        "2026-12-28 14:30:01  exit 10: nmcli device ...",
+        "2026-12-28 14:31:01  exit 6: usermod -aG ...",
+        "2026-12-28 14:32:01  exit 127: semodule -l",
+    ]
+
+
+@pytest.mark.parametrize("text", [
+    "addr 2a02:a46::1: error", "full 2a02:0a46:1234:5678:9abc:def0:1234:5678: down",
+    "bridge fe80::1ff:fe23:4567:890a dev x",
+])
+def test_ipv6_followed_by_a_colon_is_still_hidden(text):
+    redacted = sysreport.Redactor().redact(text)
+    assert "2a02" not in redacted and "fe80" not in redacted
+    assert redacted.count("<ip6_1>") == 1
+
+
+def test_mac_forms_share_one_placeholder():
+    text = sysreport.Redactor().redact("aa:bb:cc:dd:ee:ff and AA-BB-CC-DD-EE-FF and enxaabbccddeeff up")
+    assert text == "<mac1> and <mac1> and enx<mac1> up"
+
+
+def test_the_current_user_is_always_hidden_and_short_names_are_flagged(fake_run, monkeypatch):
+    me = sysreport.pwd.struct_passwd(("jo", "x", 500, 500, "", "/home/jo", "/bin/bash"))
+    monkeypatch.setattr(sysreport.pwd, "getpwuid", lambda _uid: me)
+    monkeypatch.setattr(sysreport.pwd, "getpwall", lambda: [])
+    monkeypatch.setattr(sysreport.Path, "home", classmethod(lambda cls: sysreport.Path("/home/jo")))
+    monkeypatch.setenv("USER", "jo")
+    monkeypatch.setattr(sysreport.socket, "gethostname", lambda: "x")
+    r = sysreport.default_redactor()
+    assert r.names["jo"] == "user" and r.names["/home/jo"] == "home"
+    assert r.redact("jo at /home/jo/x, joke") == "<user1> at <home1>/x, joke"
+    assert r.unhidden == {"host"}
+    monkeypatch.setattr(sysreport, "SECTIONS", [sysreport.Section("s", "S", "", lambda: ["x"])])
+    assert "Not hidden (one letter long): host name." in sysreport.build(["s"], redactor=r)

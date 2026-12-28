@@ -73,6 +73,8 @@ class SystemReportPage(BasePage):
         self.preview_group.add(scroller)
 
         self._built = False
+        self._built_redacted = True
+        self._pending_redacted = True
         self._apply_topic()
 
     # -- choices ------------------------------------------------------------------
@@ -92,8 +94,16 @@ class SystemReportPage(BasePage):
         self._apply_topic()
 
     def _on_redact_toggled(self, *_args) -> None:
-        if self._built and not self.redact_row.get_active():
-            self.notify("Build again: the report in the preview still has the details hidden")
+        if not self._built:
+            return
+        if self.redact_row.get_active() and not self._built_redacted:
+            # The preview has the details in it: don't let it be shared as if it were hidden.
+            self.buffer.set_text("The report was built with personal details shown. Build it again to hide them.")
+            self._built = False
+            self.copy_btn.set_sensitive(False)
+            self.save_btn.set_sensitive(False)
+        elif not self.redact_row.get_active():
+            self.notify("Build again to include the details: the preview still has them hidden")
 
     # -- building -----------------------------------------------------------------
 
@@ -105,6 +115,9 @@ class SystemReportPage(BasePage):
         self.build_btn.set_sensitive(False)
         self.build_btn.set_label("Building…")
         redact, topic = self.redact_row.get_active(), self._topic()
+        self._pending_redacted = redact
+        self.copy_btn.set_sensitive(False)
+        self.save_btn.set_sensitive(False)
         self.run_async(lambda: sysreport.build(keys, redact=redact, topic=topic), self._on_built)
 
     def _on_built(self, text, error) -> bool:
@@ -117,10 +130,13 @@ class SystemReportPage(BasePage):
         self.buffer.place_cursor(self.buffer.get_start_iter())
         self.view.grab_focus()  # scrolls the page down to the preview
         self._built = True
+        self._built_redacted = self._pending_redacted
         self.copy_btn.set_sensitive(True)
         self.save_btn.set_sensitive(True)
         lines = text.count("\n") + 1
         self.notify(f"Report ready: {lines} lines. Check it before you share it.")
+        if self._built_redacted != self.redact_row.get_active():
+            self._on_redact_toggled()  # switched while it was building: last, so it can lock sharing again
         return False
 
     def _text(self) -> str:
