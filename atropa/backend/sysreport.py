@@ -183,15 +183,44 @@ def _hardware() -> list[str]:
     return out
 
 
+# Mount options whose values are safe to show; any other key=value option
+# (password=, username=, credentials=, domain=, ...) keeps its key only.
+_SAFE_OPTION_VALUES = frozenset({
+    "fmask", "dmask", "umask", "mode", "uid", "gid", "codepage", "iocharset", "shortname", "errors", "pri",
+    "size", "nr_inodes", "subvol", "subvolid", "compress", "compress-force", "commit", "space_cache",
+    "discard", "data", "barrier", "x-systemd.device-timeout", "x-systemd.mount-timeout", "x-systemd.idle-timeout",
+    "x-systemd.automount", "x-systemd.requires", "vers", "sec", "proto", "timeo", "retrans", "rsize", "wsize",
+})
+_PSEUDO_SOURCES = frozenset({"tmpfs", "none", "proc", "sysfs", "devpts", "efivarfs", "overlay", "zram", "swap"})
+
+
+def mount_options(options: str) -> str:
+    """Mount options with every value that could be a secret hidden - whether or not the report is redacted."""
+    out = []
+    for option in options.split(","):
+        key, sep, value = option.partition("=")
+        out.append(option if not sep or key in _SAFE_OPTION_VALUES else f"{key}=<hidden>")
+    return ",".join(out)
+
+
+def _source_kind(source: str) -> str:
+    if "=" in source:
+        return source.split("=", 1)[0]  # UUID, LABEL, PARTUUID, ...
+    if source.startswith("/dev/"):
+        return "device"
+    if source.startswith("//") or ":" in source:
+        return "network"
+    return source if source in _PSEUDO_SOURCES else "other"
+
+
 def fstab_lines(text: str) -> list[str]:
-    """fstab entries as 'MOUNTPOINT  TYPE  OPTIONS  (source kind)': what's mounted how, without the devices."""
+    """fstab entries as 'MOUNTPOINT  TYPE  OPTIONS  (source kind)': what's mounted how, without the devices or secrets."""
     out = []
     for raw in text.splitlines():
         fields = raw.split()
         if len(fields) < 4 or fields[0].startswith("#"):
             continue
-        source = fields[0].split("=", 1)[0] if "=" in fields[0] else ("device" if fields[0].startswith("/") else fields[0])
-        out.append(f"{fields[1]}  {fields[2]}  {fields[3]}  (by {source})")
+        out.append(f"{fields[1]}  {fields[2]}  {mount_options(fields[3])}  (by {_source_kind(fields[0])})")
     return out
 
 
@@ -208,7 +237,8 @@ def _storage() -> list[str]:
     out = ["Block devices (lsblk -f):"]
     out += [f"  {line}" for line in _lines(["lsblk", "-o", "NAME,FSTYPE,SIZE,FSUSE%,MOUNTPOINTS"], limit=80)]
     out.append("Filesystem space (df -h):")
-    out += [f"  {line}" for line in _lines(["df", "-h", "-x", "tmpfs", "-x", "devtmpfs", "-x", "efivarfs"], limit=60)]
+    out += [f"  {line}" for line in _lines(["df", "-h", "--output=fstype,size,used,avail,pcent,target",
+                                            "-x", "tmpfs", "-x", "devtmpfs", "-x", "efivarfs"], limit=60)]
     fstab = _read("/etc/fstab")
     if fstab is not None:
         out.append("fstab (sources left out):")
@@ -395,6 +425,21 @@ def denial_line(journal_text: str, auditd_running: bool) -> str:
     return text
 
 
+def _command_shape(command: str) -> str:
+    """
+    The program and its first argument when that's an option or a plain
+    subcommand, then "..." - the rest can be a network name, a user, a
+    password file's path. "nmcli device wifi connect Cafe" -> "nmcli device ...".
+    """
+    words = command.split()
+    shape = words[:1]
+    if len(words) > 1 and re.fullmatch(r"-{1,2}[A-Za-z][\w-]*|[a-z][a-z-]{0,24}", words[1]):
+        shape.append(words[1])
+    if len(words) > len(shape):
+        shape.append("...")
+    return " ".join(shape)
+
+
 def failed_actions(log_text: str, limit: int = 20) -> list[str]:
     """
     The last `limit` failed privileged commands from Atropa's activity log:
@@ -412,7 +457,7 @@ def failed_actions(log_text: str, limit: int = 20) -> list[str]:
             privileged = "privileged" in m.group(2) or m.group(3).startswith(("pkexec ", "sudo "))
             last_run = re.sub(r"^(?:pkexec|sudo -A) (?:/usr/lib/atropa/atropa-helper(?:-ask)? )?", "", m.group(3)) if privileged else ""
         elif last_run:
-            out.append(f"{m.group(1)}  exit {m.group(4)}: {last_run}")
+            out.append(f"{m.group(1)}  exit {m.group(4)}: {_command_shape(last_run)}")
             last_run = ""
     return out[-limit:]
 
@@ -471,11 +516,13 @@ TOPICS = {
 
 # -- redaction ------------------------------------------------------------------
 
-_MAC = re.compile(r"\b[0-9a-fA-F]{2}(?::[0-9a-fA-F]{2}){5}\b")
+_MAC = re.compile(r"\b[0-9a-fA-F]{2}(?:([:-])[0-9a-fA-F]{2})(?:\1[0-9a-fA-F]{2}){4}\b")
+# Interface names built from the MAC (systemd's enx/wlx/wwx naming): the same placeholder as the MAC itself.
+_MAC_IFNAME = re.compile(r"\b(enx|wlx|wwx)([0-9a-fA-F]{12})\b")
 _UUID = re.compile(r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b")
 _IPV4 = re.compile(r"\b(?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}\b")
-_IPV6 = re.compile(r"(?<![\w:])(?:[0-9a-fA-F]{1,4}:){2,7}[0-9a-fA-F]{0,4}(?:/\d{1,3})?(?![\w:])"
-                   r"|(?<![\w:])(?:[0-9a-fA-F]{1,4}:)+:(?:[0-9a-fA-F]{1,4}:?)*(?:/\d{1,3})?(?![\w:])")
+# A trailing ":" may be punctuation ("fe80::1: error"); _address() gives it back.
+_IPV6 = re.compile(r"(?<![\w:])(?:[0-9a-fA-F]{0,4}:){2,7}[0-9a-fA-F]{0,4}(?:/\d{1,3})?(?![\w])")
 def _top_level_dirs() -> set[str]:
     try:
         return {p.name for p in Path("/").iterdir()}
@@ -490,13 +537,20 @@ _KEEP_ADDRESSES = {"127.0.0.1", "0.0.0.0", "255.255.255.255", "::1", "::"}
 class Redactor:
     """Replaces personal details with stable placeholders: the same value always gets the same one."""
     names: dict = field(default_factory=dict)  # literal secret -> category
+    unhidden: set = field(default_factory=set)  # categories with a value too short to hide
     _seen: dict = field(default_factory=dict)  # (category, value) -> placeholder
     _counts: dict = field(default_factory=dict)
 
     def add(self, value: str, category: str) -> None:
         value = (value or "").strip()
-        if len(value) >= 3 and value not in self.names:
-            self.names[value] = category
+        # Two-letter user and host names are still hidden (as whole words); a
+        # one-letter one can't be without mangling the text, and the report says so.
+        shortest = 2 if category in ("user", "host") else 3
+        if len(value) < shortest:
+            if value and category in ("user", "host"):
+                self.unhidden.add(category)
+            return
+        self.names.setdefault(value, category)
 
     def _placeholder(self, category: str, value: str) -> str:
         key = (category, value)
@@ -510,7 +564,9 @@ class Redactor:
         for value, category in sorted(self.names.items(), key=lambda item: -len(item[0])):
             pattern = re.escape(value) if category in ("home", "id") else rf"(?<![\w.-]){re.escape(value)}(?![\w-])"
             text = re.sub(pattern, lambda m, v=value, c=category: self._literal(m, v, c), text)
-        text = _MAC.sub(lambda m: self._placeholder("mac", m.group(0).lower()), text)
+        text = _MAC.sub(lambda m: self._placeholder("mac", m.group(0).lower().replace("-", ":")), text)
+        text = _MAC_IFNAME.sub(lambda m: m.group(1) + self._placeholder("mac", ":".join(
+            m.group(2).lower()[i:i + 2] for i in range(0, 12, 2))), text)
         text = _UUID.sub(lambda m: self._placeholder("uuid", m.group(0).lower()), text)
         text = _IPV4.sub(lambda m: self._address(m.group(0), "ip"), text)
         return _IPV6.sub(lambda m: self._address(m.group(0), "ip6_"), text)
@@ -526,13 +582,16 @@ class Redactor:
 
     def _address(self, candidate: str, category: str) -> str:
         """A real, non-loopback address becomes a placeholder; look-alikes (times, versions) stay."""
+        tail = ""
+        if candidate.endswith(":") and not candidate.endswith("::"):
+            candidate, tail = candidate[:-1], ":"
         try:
             address = ipaddress.ip_address(candidate.split("/")[0])
         except ValueError:
-            return candidate
+            return candidate + tail
         if candidate in _KEEP_ADDRESSES or address.is_loopback or address.is_unspecified:
-            return candidate
-        return self._placeholder(category, candidate.lower())
+            return candidate + tail
+        return self._placeholder(category, candidate.lower()) + tail
 
 
 def default_redactor() -> Redactor:
@@ -541,6 +600,14 @@ def default_redactor() -> Redactor:
     r.add(socket.gethostname(), "host")
     r.add((_read("/etc/hostname") or "").strip(), "host")
     r.add((_read("/etc/machine-id") or "").strip(), "id")
+    try:  # you, whatever your UID (getpwall() may also miss directory-service accounts)
+        me = pwd.getpwuid(os.getuid())
+        r.add(me.pw_dir, "home")
+        r.add(me.pw_name, "user")
+    except KeyError:
+        pass
+    r.add(str(Path.home()), "home")
+    r.add(os.environ.get("USER", ""), "user")
     for entry in pwd.getpwall():
         if entry.pw_uid >= 1000 and entry.pw_uid != 65534:
             r.add(entry.pw_dir, "home")
@@ -580,7 +647,10 @@ def build(keys: list[str], redact: bool = True, topic: str = "",
         parts += [f"## {section.title}", "", "```", *lines, "```", ""]
     text = "\n".join(parts)
     if redact:
-        text = (redactor or default_redactor()).redact(text)
+        redactor = redactor or default_redactor()
+        text = redactor.redact(text)
+        if redactor.unhidden:
+            text = text.replace("\n## ", f"\nNot hidden (one letter long): {', '.join(sorted(redactor.unhidden))} name.\n\n## ", 1)
     return text
 
 

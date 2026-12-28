@@ -911,10 +911,22 @@ section that raises becomes one "(couldn't read this section: ...)" line.
   stable placeholders: the same value always becomes the same `<user1>`.
   Names match as whole words, and a top-level directory's name at the
   start of a path stays (a user called `dev` doesn't touch `/dev/sda`).
-- **What the sections leave out on purpose:** network addresses (only
-  which families an interface has), fstab sources (only "by UUID"), command
-  output of failed actions (command and exit status only, privileged
-  commands only).
+- **What the sections leave out on purpose, redacted or not:** network
+  addresses (only which families an interface has); fstab and `df` sources
+  (fstab says "by UUID", "by device", "by network"; `df` prints no source
+  column); mount option values other than known-safe ones
+  (`password=<hidden>`, `credentials=<hidden>`); and failed actions'
+  arguments: privileged commands only, as the program and its first option
+  or subcommand ("nmcli device ...", "usermod -aG ...").
+- The redactor always adds the current user and `$HOME` (directory-service
+  accounts can be missing from `getpwall()`), hides two-letter user and
+  host names as whole words, and says in the report when one is a single
+  letter and couldn't be hidden. MACs match in colon and dash form and in
+  `enx`/`wlx`/`wwx` interface names, all with one placeholder; an IPv6
+  address followed by a colon is still hidden.
+- If the preview was built with details shown and the switch is turned
+  back on, the preview is cleared and Copy/Save are disabled until it's
+  built again.
 - The page shows the whole report in an editable preview; Copy and Save
   take the text as it is there. Nothing is sent anywhere.
 
