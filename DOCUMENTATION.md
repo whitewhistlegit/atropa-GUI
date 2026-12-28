@@ -917,7 +917,9 @@ section that raises becomes one "(couldn't read this section: ...)" line.
   column); mount option values other than known-safe ones
   (`password=<hidden>`, `credentials=<hidden>`); and failed actions'
   arguments: privileged commands only, as the program and its first option
-  or subcommand ("nmcli device ...", "usermod -aG ...").
+  (or, for programs with subcommands like nmcli and systemctl, its
+  subcommand): "nmcli device ...", "usermod -aG ...", "userdel ...". fstab
+  sources show only a known tag (UUID, LABEL, PARTUUID, PARTLABEL, ID).
 - The redactor always adds the current user and `$HOME` (directory-service
   accounts can be missing from `getpwall()`), hides two-letter user and
   host names as whole words, and says in the report when one is a single
