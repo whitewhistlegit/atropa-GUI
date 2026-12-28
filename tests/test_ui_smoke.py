@@ -234,3 +234,64 @@ def test_no_page_asks_for_a_password_just_by_opening(monkeypatch):
         except Exception:  # noqa: BLE001 - other failures on a test host aren't this test's business
             pass
     assert prompting == {}
+
+
+# ------------------------------------------------------------- sidebar groups --
+
+def test_every_module_sits_in_a_known_group():
+    from atropa.ui.main_window import MODULES, SECTIONS
+
+    assert {module.section for module in MODULES} <= set(SECTIONS)
+    assert MODULES[0].key == "packages"  # the page Atropa opens on
+
+
+@pytest.fixture
+def window(tmp_path, monkeypatch):
+    from atropa.ui import main_window
+
+    monkeypatch.setattr(main_window, "SIDEBAR_STATE", tmp_path / "sidebar.json")
+    win = main_window.AtropaWindow()
+    yield win
+    win.destroy()
+
+
+def _shown(win):
+    return {key for key, row in win._module_rows.items() if row.get_visible()}
+
+
+def test_folding_a_group_hides_its_pages_and_is_remembered(window, tmp_path):
+    from atropa.ui import main_window
+
+    everything = _shown(window)
+    window._toggle_section("mac")
+    assert "selinux" not in _shown(window) and "apparmor" not in _shown(window)
+    assert main_window._load_collapsed() == {"mac"}
+    window._toggle_section("mac")
+    assert _shown(window) == everything
+
+
+def test_the_open_page_stays_listed_in_a_folded_group(window):
+    window._activate_module("hardening", collapse=False)
+    window._toggle_section("security")
+    shown = _shown(window)
+    assert "hardening" in shown and "compliance" not in shown
+
+
+def test_search_looks_inside_folded_groups(window):
+    window._toggle_section("mac")
+    window.search_entry.set_text("denials")
+    window._update_nav_visibility()
+    assert _shown(window) == {"selinux_review", "apparmor"}
+    window._toggle_section("mac")  # folding is ignored while searching
+    assert _shown(window) == {"selinux_review", "apparmor"}
+
+
+def test_an_unreadable_sidebar_state_opens_every_group(tmp_path, monkeypatch):
+    from atropa.ui import main_window
+
+    state = tmp_path / "sidebar.json"
+    monkeypatch.setattr(main_window, "SIDEBAR_STATE", state)
+    state.write_text("not json")
+    assert main_window._load_collapsed() == set()
+    state.write_text('{"collapsed": ["mac", "no-such-group"]}')
+    assert main_window._load_collapsed() == {"mac"}

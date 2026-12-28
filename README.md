@@ -21,10 +21,11 @@ libadwaita. Atropa runs as your normal user and asks for authentication
 
 Atropa follows your desktop's light or dark style; these show the dark one.
 
-The sidebar groups modules into **Core**, **Security** and **Maintenance**
-(plus **Extensions** for enabled plugins),
-with a search box that also matches feature words (try "firewall" or
-"backup"). `Ctrl+K` / `Ctrl+F` focus search, `Esc` clears it, `F5` refreshes
+The sidebar groups modules into **Software**, **System**, **Boot & Hardware**,
+**Security**, **Access Control** and **Atropa** (plus **Extensions** for
+enabled plugins). Click a group's header to fold it away; Atropa remembers
+which groups you folded, and search still looks inside them. Search also
+matches feature words (try "firewall" or "backup"). `Ctrl+K` / `Ctrl+F` focus search, `Esc` clears it, `F5` refreshes
 the current page, and the header menu has both actions plus **About**.
 
 ## Features
@@ -201,7 +202,7 @@ ruff check .
 python3 -m pytest -q
 ```
 
-The suite is 1,768 tests across every backend module, the privileged
+The suite is 1,773 tests across every backend module, the privileged
 helper, Arch's stock config files and real SELinux drafts. It fakes the one
 subprocess boundary (`privilege._subprocess_run`) rather than mocking each
 module, so the code under test is the same code that runs on the machine.

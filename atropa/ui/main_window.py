@@ -7,7 +7,7 @@ on the left and the active module's page on the right.
 Visual structure (the functional contract is unchanged - pages are still
 constructed lazily and still own their refresh()):
 
-  sidebar: brand header -> module search -> sectioned navigation list -> footer
+  sidebar: brand header -> module search -> foldable, grouped navigation list -> footer
   content: header (module icon, title, tagline, menu) -> page stack
 
 All of the styling that makes this feel like a finished product lives in
@@ -17,7 +17,10 @@ and structure that stylesheet hooks into.
 
 from __future__ import annotations
 
+import json
+import os
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Callable
 
 import gi
@@ -69,11 +72,34 @@ from atropa.ui.pages.users import UsersPage  # noqa: E402
 # listed under; tags are short one-liners shown in the content header, so the
 # window always says what the page in front of you is for.
 SECTIONS = {
-    "core": "CORE",
+    "software": "SOFTWARE",
+    "system": "SYSTEM",
+    "boot": "BOOT & HARDWARE",
     "security": "SECURITY",
-    "maintenance": "MAINTENANCE",
+    "mac": "ACCESS CONTROL",
+    "atropa": "ATROPA",
     "extensions": "EXTENSIONS",
 }
+
+# Collapsed sidebar groups are remembered per user; a missing or unreadable
+# file just means every group is open.
+SIDEBAR_STATE = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "atropa" / "sidebar.json"
+
+
+def _load_collapsed() -> set[str]:
+    try:
+        data = json.loads(SIDEBAR_STATE.read_text())
+        return {key for key in data.get("collapsed", []) if key in SECTIONS}
+    except (OSError, ValueError, AttributeError):
+        return set()
+
+
+def _save_collapsed(collapsed: set[str]) -> None:
+    try:
+        SIDEBAR_STATE.parent.mkdir(parents=True, exist_ok=True)
+        SIDEBAR_STATE.write_text(json.dumps({"collapsed": sorted(collapsed)}))
+    except OSError:
+        pass
 
 
 @dataclass(frozen=True)
@@ -83,37 +109,73 @@ class Module:
     icon: str
     page: Callable[[], Gtk.Widget]
     tagline: str = ""
-    section: str = "core"
+    section: str = "system"
 
 
 MODULES = [
     Module(
         "packages", "Package Management", "system-software-install-symbolic", PackagesPage,
-        "Install, update, and clean up software", "core",
+        "Install, update, and clean up software", "software",
+    ),
+    Module(
+        "flatpak", "Flatpak", "package-x-generic-symbolic", FlatpakPage,
+        "Flatpak apps, updates, and unused runtimes", "software",
+    ),
+    Module(
+        "mirrors", "Mirrors", "network-server-symbolic", MirrorsPage,
+        "Rank and apply pacman mirrors with reflector", "software",
+    ),
+    Module(
+        "pacnew", "Config Changes", "document-revert-symbolic", PacnewPage,
+        "Review .pacnew and .pacsave files after upgrades", "software",
+    ),
+    Module(
+        "rollback", "Package History", "edit-undo-symbolic", RollbackPage,
+        "Roll back a recent pacman transaction from the cache", "software",
+    ),
+    Module(
+        "snapshots", "Snapshots", "camera-photo-symbolic", SnapshotsPage,
+        "Btrfs snapshots around every pacman run, and file restore", "software",
     ),
     Module(
         "system_config", "System", "computer-symbolic", SystemConfigPage,
-        "Hostname, time, locale, and keyboard", "core",
+        "Hostname, time, locale, and keyboard", "system",
     ),
     Module(
         "network", "Network", "network-wired-symbolic", NetworkPage,
-        "Connections, Wi-Fi, and addressing", "core",
+        "Connections, Wi-Fi, and addressing", "system",
     ),
     Module(
         "services", "Services", "applications-system-symbolic", ServicesPage,
-        "Start, stop, and enable systemd units", "core",
-    ),
-    Module(
-        "bootloader", "Bootloader", "drive-harddisk-symbolic", BootloaderPage,
-        "Boot entries and the default timeout", "core",
-    ),
-    Module(
-        "kernels", "Kernels", "emblem-system-symbolic", KernelsPage,
-        "Installed kernels, a fallback, and leftovers", "core",
+        "Start, stop, and enable systemd units", "system",
     ),
     Module(
         "users", "Users & Groups", "system-users-symbolic", UsersPage,
-        "Accounts, groups, and passwords", "core",
+        "Accounts, groups, and passwords", "system",
+    ),
+    Module(
+        "power", "Power", "battery-good-symbolic", PowerPage,
+        "Power profiles, battery limits, lid and sleep, zram swap", "system",
+    ),
+    Module(
+        "bootloader", "Bootloader", "drive-harddisk-symbolic", BootloaderPage,
+        "Boot entries and the default timeout", "boot",
+    ),
+    Module(
+        "kernels", "Kernels", "emblem-system-symbolic", KernelsPage,
+        "Installed kernels, a fallback, and leftovers", "boot",
+    ),
+    Module(
+        "boot_report", "Boot Report", "dialog-warning-symbolic", BootReportPage,
+        "What went wrong since this boot", "boot",
+    ),
+    Module(
+        "disk_health", "Disk Health", "drive-harddisk-symbolic", DiskHealthPage,
+        "SMART health, filesystem space, and cleanup", "boot",
+    ),
+    Module(
+        "firmware", "Firmware", "applications-engineering-symbolic", FirmwarePage,
+        "Firmware devices and updates through fwupd", "boot",
     ),
     Module(
         "quicksetup", "Security Quick Setup", "starred-symbolic", QuickSetupPage,
@@ -149,75 +211,39 @@ MODULES = [
     ),
     Module(
         "apparmor", "AppArmor", "security-high-symbolic", ApparmorPage,
-        "Profile modes, rules, and denials", "security",
+        "Profile modes, rules, and denials", "mac",
     ),
     Module(
         "selinux", "SELinux", "changes-prevent-symbolic", SelinuxPage,
-        "Mode, labels, and booleans", "security",
+        "Mode, labels, and booleans", "mac",
     ),
     Module(
         "selinux_load", "SELinux: Modules", "document-open-symbolic", SelinuxLoadPage,
-        "Installed, pending, and new policy modules", "security",
+        "Installed, pending, and new policy modules", "mac",
     ),
     Module(
         "selinux_review", "SELinux: Denials", "edit-find-symbolic", SelinuxReviewPage,
-        "What each program was denied, and what to do", "security",
+        "What each program was denied, and what to do", "mac",
     ),
     Module(
         "refpolicy_build", "SELinux: Build Policy", "system-run-symbolic", RefpolicyBuildPage,
-        "Build and install a policy tree", "security",
+        "Build and install a policy tree", "mac",
     ),
     Module(
         "selinux_dev", "SELinux: Dev", "applications-engineering-symbolic", SelinuxDevPage,
-        "Experimental: draft with the policy source's interfaces", "security",
-    ),
-    Module(
-        "pacnew", "Config Changes", "document-revert-symbolic", PacnewPage,
-        "Review .pacnew and .pacsave files after upgrades", "maintenance",
-    ),
-    Module(
-        "rollback", "Package History", "edit-undo-symbolic", RollbackPage,
-        "Roll back a recent pacman transaction from the cache", "maintenance",
-    ),
-    Module(
-        "snapshots", "Snapshots", "camera-photo-symbolic", SnapshotsPage,
-        "Btrfs snapshots around every pacman run, and file restore", "maintenance",
-    ),
-    Module(
-        "boot_report", "Boot Report", "dialog-warning-symbolic", BootReportPage,
-        "What went wrong since this boot", "maintenance",
-    ),
-    Module(
-        "disk_health", "Disk Health", "drive-harddisk-symbolic", DiskHealthPage,
-        "SMART health, filesystem space, and cleanup", "maintenance",
-    ),
-    Module(
-        "firmware", "Firmware", "applications-engineering-symbolic", FirmwarePage,
-        "Firmware devices and updates through fwupd", "maintenance",
-    ),
-    Module(
-        "mirrors", "Mirrors", "network-server-symbolic", MirrorsPage,
-        "Rank and apply pacman mirrors with reflector", "maintenance",
-    ),
-    Module(
-        "power", "Power", "battery-good-symbolic", PowerPage,
-        "Power profiles, battery limits, lid and sleep, zram swap", "maintenance",
-    ),
-    Module(
-        "flatpak", "Flatpak", "package-x-generic-symbolic", FlatpakPage,
-        "Flatpak apps, updates, and unused runtimes", "maintenance",
+        "Experimental: draft with the policy source's interfaces", "mac",
     ),
     Module(
         "dependencies", "Dependencies", "system-search-symbolic", DependenciesPage,
-        "The external tools each module needs", "maintenance",
+        "The external tools each module needs", "atropa",
     ),
     Module(
         "addons", "Add-ons", "application-x-addon-symbolic", AddonsPage,
-        "Declarative extensions you enable", "maintenance",
+        "Declarative extensions you enable", "atropa",
     ),
     Module(
         "activity", "Activity & Backups", "document-properties-symbolic", ActivityPage,
-        "Every privileged command and backup", "maintenance",
+        "Every privileged command and backup", "atropa",
     ),
 ]
 
@@ -285,6 +311,9 @@ class AtropaWindow(Adw.ApplicationWindow):
         }
         self._module_rows: dict[str, Adw.ActionRow] = {}
         self._section_rows: dict[str, Gtk.ListBoxRow] = {}
+        self._section_chevrons: dict[str, Gtk.Image] = {}
+        self._collapsed = _load_collapsed()
+        self._active_key: str | None = None
 
         self.split_view = Adw.NavigationSplitView()
         self.split_view.set_min_sidebar_width(280)
@@ -388,12 +417,21 @@ class AtropaWindow(Adw.ApplicationWindow):
             if not section_modules:
                 continue
 
-            section_row = Gtk.ListBoxRow(selectable=False, activatable=False, focusable=False)
+            # A group header is a button: activating it folds the group away.
+            section_row = Gtk.ListBoxRow(selectable=False, activatable=True)
+            section_row.set_name(f"section:{section}")
             section_row.add_css_class("nav-section-row")
-            label = Gtk.Label(label=section_title, xalign=0, css_classes=["nav-section-label"])
-            section_row.set_child(label)
+            section_row.set_cursor_from_name("pointer")
+            header_box = Gtk.Box(spacing=6)
+            label = Gtk.Label(label=section_title, xalign=0, hexpand=True, css_classes=["nav-section-label"])
+            chevron = Gtk.Image(css_classes=["nav-section-chevron"])
+            chevron.set_pixel_size(12)
+            header_box.append(label)
+            header_box.append(chevron)
+            section_row.set_child(header_box)
             self.nav_list.append(section_row)
             self._section_rows[section] = section_row
+            self._section_chevrons[section] = chevron
 
             for module in section_modules:
                 row = Adw.ActionRow()
@@ -452,6 +490,7 @@ class AtropaWindow(Adw.ApplicationWindow):
         toolbar.add_bottom_bar(self._build_footer())
 
         sidebar_page.set_child(toolbar)
+        self._update_nav_visibility()
         return sidebar_page
 
     def _build_search(self) -> Gtk.Widget:
@@ -543,6 +582,12 @@ class AtropaWindow(Adw.ApplicationWindow):
     # -- navigation ---------------------------------------------------------
 
     def _activate_module(self, key: str, collapse: bool = True) -> None:
+        self._active_key = key
+        module = self._modules_by_key.get(key)
+        if module is not None and module.section in self._collapsed:
+            self._collapsed.discard(module.section)  # opening a page shows its group
+            _save_collapsed(self._collapsed)
+        self._update_nav_visibility()
         self._ensure_page_materialized(key)
         self.stack.set_visible_child_name(key)
         self._set_content_header(key)
@@ -572,6 +617,9 @@ class AtropaWindow(Adw.ApplicationWindow):
 
     def _on_row_activated(self, _listbox: Gtk.ListBox, row: Adw.ActionRow) -> None:
         key = row.get_name()
+        if key.startswith("section:"):
+            self._toggle_section(key.removeprefix("section:"))
+            return
         self._activate_module(key)
         # Deliberately NOT calling page_widget.refresh() here. The page
         # already refreshed itself once, the moment it was first
@@ -606,23 +654,53 @@ class AtropaWindow(Adw.ApplicationWindow):
 
     # -- search -------------------------------------------------------------
 
-    def _on_search_changed(self, entry: Gtk.SearchEntry) -> None:
-        query = entry.get_text().strip().lower()
+    def _toggle_section(self, section: str) -> None:
+        if self._search_query():
+            return  # while searching every match is shown; folding would hide results
+        if section in self._collapsed:
+            self._collapsed.discard(section)
+        else:
+            self._collapsed.add(section)
+        _save_collapsed(self._collapsed)
+        self._update_nav_visibility()
+
+    def _search_query(self) -> str:
+        entry = getattr(self, "search_entry", None)
+        return entry.get_text().strip().lower() if entry is not None else ""
+
+    def _update_nav_visibility(self) -> None:
+        """
+        Which rows show: while searching, every match (folded groups open up
+        for it); otherwise every row of an open group, plus the page you're
+        on even if its group is folded, so the selection never disappears.
+        """
+        query = self._search_query()
         visible_per_section = dict.fromkeys(SECTIONS, 0)
 
         for module in self.modules:
             row = self._module_rows.get(module.key)
             if row is None:
                 continue
-            matches = not query or query in self._search_text[module.key]
-            row.set_visible(matches)
-            if matches:
+            if query:
+                shown = query in self._search_text[module.key]
+            else:
+                shown = module.section not in self._collapsed or module.key == self._active_key
+            row.set_visible(shown)
+            if shown or (not query):
                 visible_per_section[module.section] += 1
 
         for section, section_row in self._section_rows.items():
             section_row.set_visible(visible_per_section.get(section, 0) > 0)
+            folded = section in self._collapsed and not query
+            self._section_chevrons[section].set_from_icon_name(
+                "pan-end-symbolic" if folded else "pan-down-symbolic")
+            section_row.set_tooltip_text("Show this group" if folded else "Fold this group away")
+            section_row.update_state([Gtk.AccessibleState.EXPANDED], [int(not folded)])
 
-        self._empty_row.set_visible(not any(row.get_visible() for row in self._module_rows.values()))
+        self._empty_row.set_visible(bool(query) and not any(row.get_visible() for row in self._module_rows.values()))
+
+    def _on_search_changed(self, _entry: Gtk.SearchEntry) -> None:
+        self._update_nav_visibility()
 
     def _on_search_activate(self, _entry: Gtk.SearchEntry) -> None:
         # Apply the current text immediately: "search-changed" is delayed by
